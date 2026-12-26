@@ -145,7 +145,7 @@ export function FileOverviewTab({
                 <A
                   key={s.symbol_id}
                   href={symbolHref(s.symbol_id)}
-                  className="inline-flex items-center gap-1.5 rounded border border-[var(--color-border-default)] px-2 py-1 font-mono text-xs text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-accent-primary)] hover:text-[var(--color-accent-primary)]"
+                  className="inline-flex items-center gap-1.5 rounded border border-[var(--color-border-default)] px-2 py-1 font-mono text-xs text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-border-hover)] hover:text-[var(--color-text-primary)]"
                 >
                   {s.name}
                   <span className="text-[10px] text-[var(--color-text-tertiary)]">{s.kind}</span>
@@ -171,8 +171,8 @@ export function FileOverviewTab({
           description={
             <>
               <Fig>{data.graph.in_degree}</Fig>{" "}
-              {data.graph.in_degree === 1 ? "file imports" : "files import"} this one and it
-              imports <Fig>{data.graph.out_degree}</Fig>. Five of each are below, and the
+              {data.graph.in_degree === 1 ? "file depends" : "files depend"} on this one and it
+              depends on <Fig>{data.graph.out_degree}</Fig>. Five of each are below, and the
               Dependencies tab widens that to twenty — the aggregate ranks and cuts the edge
               list server-side, so neither view is the whole graph. The dependency canvas is.
             </>
@@ -281,7 +281,7 @@ function NeighborColumn({
             <li key={id} className="min-w-0">
               <A
                 href={symbol ? symbolHref(id) : fileHref(id)}
-                className="flex min-w-0 font-mono text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)]"
+                className="flex min-w-0 font-mono text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
                 title={symbol ? id : undefined}
               >
                 {symbol ? <span className="truncate">{truncatePath(id, 40)}</span> : <FilePath path={id} fold />}

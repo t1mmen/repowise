@@ -61,6 +61,7 @@ import type {
   RefactoringOpportunityDetailResolved,
   RefactoringPlan,
 } from "@repowise-dev/types/refactoring";
+import { ACTION_LINK } from "../shared/link-styles";
 
 
 /** The drill-down an agent should call. Same shape the performance drawer uses,
@@ -477,7 +478,7 @@ function DrawerBody({
                     {href ? (
                       <a
                         href={href}
-                        className="flex min-w-0 text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline"
+                        className="flex min-w-0 text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
                       >
                         <FilePath path={f} mode="distinguishing" labels={otherLabels} />
                       </a>
@@ -583,7 +584,7 @@ function StepCard({
         type="button"
         onClick={onOpenStep ? () => onOpenStep(step.plan_id) : undefined}
         disabled={!onOpenStep}
-        className="mt-1 block break-all text-left font-mono text-sm font-medium text-[var(--color-text-primary)] enabled:hover:text-[var(--color-accent-primary)]"
+        className="mt-1 block break-all text-left font-mono text-sm font-medium text-[var(--color-text-primary)] enabled:hover:underline underline-offset-2"
       >
         {step.target_symbol || meta.label}
       </button>
@@ -673,7 +674,7 @@ function StepCode({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="rounded text-xs font-medium text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        className={`rounded text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
       >
         {open ? "Hide the code" : "Show the code"}
       </button>
@@ -815,7 +816,7 @@ export function blastRadiusLine(
 ): string {
   const files = detail.affected_files_total;
   const touched = `Touches ${formatNumber(files)} file${files === 1 ? "" : "s"}`;
-  if (detail.dependents == null) return `${touched}; importers not recorded.`;
+  if (detail.dependents == null) return `${touched}; dependents not recorded.`;
   const deps = detail.dependents;
-  return `${touched}; ${formatNumber(deps)} file${deps === 1 ? " imports" : "s import"} it.`;
+  return `${touched}; ${formatNumber(deps)} file${deps === 1 ? " uses" : "s use"} it.`;
 }

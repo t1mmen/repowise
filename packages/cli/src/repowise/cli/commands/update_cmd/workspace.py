@@ -117,7 +117,13 @@ def _workspace_update(
     )
     failed: list[str] = []
     if not dry_run and scan.up_to_date_repos:
+        from .owed_vectors import settle_member
+
         broken = _reconcile_up_to_date(ws_root, scan.up_to_date_repos)
+        for repo_path, _head in scan.up_to_date_repos:
+            error = settle_member(repo_path, index_only=index_only, docs_flag=docs_flag)
+            if error is not None:
+                broken.setdefault(repo_path, error)
         for entry in ws_config.repos:
             error = broken.get((ws_root / entry.path).resolve())
             if error is not None:
@@ -316,7 +322,7 @@ def _repo_staleness(
     """Whether one repo is behind its index, its config or its working tree."""
     from repowise.cli.helpers import load_state
     from repowise.core.ingestion.change_detector import has_working_tree_changes
-    from repowise.core.repo_config import config_fingerprint
+    from repowise.core.repo_config import config_fingerprint, health_scores_outdated
     from repowise.core.workspace import check_repo_staleness
 
     is_stale, head, behind = check_repo_staleness(abs_path, stored)
@@ -327,6 +333,7 @@ def _repo_staleness(
         and (
             repo_state.get("config_fingerprint") is None
             or repo_state.get("config_fingerprint") != config_fingerprint(abs_path)
+            or (head and health_scores_outdated(abs_path, repo_state))
         )
     )
     prune_held = PRUNE_REFUSED_AT in repo_state

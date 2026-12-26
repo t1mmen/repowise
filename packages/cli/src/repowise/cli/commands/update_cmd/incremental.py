@@ -90,6 +90,31 @@ def _vector_refresh_required(run: Any) -> bool:
     )
 
 
+def _replace_changed_model(run: Any, store: Any) -> None:
+    """Let a run that embeds every page again drop the vectors of an earlier model.
+
+    Vectors of two models cannot be ranked together, and a store of the same
+    width takes both. Decisions and document sections share the store, and an
+    update embeds only the changed ones, so the run says how to get them back.
+    """
+    from repowise.cli.helpers import run_async, warn
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    if not (
+        isinstance(store, NumpyVectorStore)
+        and run.config.generation_changed
+        and _vector_refresh_required(run)
+        and run_async(store.holds_other_model())
+    ):
+        return
+    store.enable_reindex_replacement()
+    if any(i.startswith(("decision:", "document_section:")) for i in run_async(store.list_page_ids())):
+        warn(
+            "The embedding model changed: semantic search misses decisions and document "
+            "sections until you run `repowise reindex`."
+        )
+
+
 def _embedder_pinned_to_mock(cfg: dict) -> bool:
     """Whether the run's embedder is mock by choice (env or config), which no key changes."""
     import os
@@ -260,12 +285,15 @@ def _refresh_knowledge_graph(
     dead_code_report: Any,
     prior_fingerprint: str | None,
     changed_paths: list[str],
+    git_decay_map: dict[str, dict],
+    exclude_patterns: list[str] | None,
+    failures: list[str],
 ) -> Any | None:
     """Rebuild the KG skeleton + curation when the graph shape changed.
 
     Delegates to :mod:`repowise.core.pipeline.incremental`. Returns ``None``
     when the graph fingerprint is unchanged (artifact already current) or the
-    rebuild failed (keep the prior artifact).
+    rebuild failed (keep the prior artifact; the reason goes to *failures*).
     """
     from repowise.core.pipeline.incremental import refresh_knowledge_graph
 
@@ -279,7 +307,10 @@ def _refresh_knowledge_graph(
             dead_code_report,
             prior_fingerprint=prior_fingerprint,
             changed_paths=changed_paths,
+            git_decay_map=git_decay_map,
+            exclude_patterns=exclude_patterns,
             log=console.print,
+            failures=failures,
         )
     )
 
@@ -309,6 +340,13 @@ def _load_stored_function_mod_p80(repo_path: Any) -> int | None:
     return run_async(load_stored_function_mod_p80(repo_path, log=console.print))
 
 
+def _load_stored_file_signals(repo_path: Any) -> dict[str, Any] | None:
+    """What the index says of each file that a change elsewhere can move."""
+    from repowise.core.pipeline.incremental import load_stored_file_signals
+
+    return run_async(load_stored_file_signals(repo_path, log=console.print))
+
+
 def _load_stored_performance_callers(repo_path: Any, file_diffs: list[Any]) -> set[str] | None:
     """Old-side caller evidence for changed/deleted performance sinks."""
     from repowise.core.pipeline.incremental import load_stored_performance_callers
@@ -326,8 +364,10 @@ def _run_partial_analysis(
     file_diffs: list,
     source_map: dict[str, bytes] | None = None,
     stored_git_meta: dict[str, dict] | None = None,
+    git_decay_map: dict[str, dict] | None = None,
     stored_performance_callers: set[str] | None = None,
     repo_function_mod_p80: int | None = None,
+    stored_file_signals: dict[str, Any] | None = None,
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
     base_ref: str | None = None,
@@ -356,8 +396,10 @@ def _run_partial_analysis(
         file_diffs,
         source_map=source_map,
         stored_git_meta=stored_git_meta,
+        git_decay_map=git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
+        stored_file_signals=stored_file_signals,
         coverage_map=coverage_map,
         log=console.print,
         timings=timings,

@@ -153,8 +153,8 @@ export function FileGraphTab({
         title="Depended on by"
         description={
           <>
-            <Fig>{graph.in_degree}</Fig> {graph.in_degree === 1 ? "file imports" : "files import"}{" "}
-            this one
+            <Fig>{graph.in_degree}</Fig> {graph.in_degree === 1 ? "file depends" : "files depend"}{" "}
+            on this one
             {shown(graph.dependents.length, graph.in_degree)}. Its PageRank puts it in the{" "}
             <Fig>{pct}th</Fig> percentile of the repository, inside {community}.
           </>
@@ -162,7 +162,7 @@ export function FileGraphTab({
         action={
           <A
             href={`${linkPrefix}/architecture?view=files&node=${encodeURIComponent(filePath)}`}
-            className="text-sm font-medium text-[var(--color-accent-primary)] hover:underline"
+            className="text-sm font-medium text-[var(--color-text-primary)] hover:underline"
           >
             Show in the dependency graph <span aria-hidden>→</span>
           </A>
@@ -188,7 +188,7 @@ export function FileGraphTab({
         action={
           <A
             href={`${linkPrefix}/architecture?view=symbols&file=${encodeURIComponent(filePath)}`}
-            className="text-sm font-medium text-[var(--color-accent-primary)] hover:underline"
+            className="text-sm font-medium text-[var(--color-text-primary)] hover:underline"
           >
             View symbols <span aria-hidden>→</span>
           </A>
