@@ -790,6 +790,20 @@ def upgrade_to_full(
     head = get_head_commit(repo_path)
     start = time.monotonic()
 
+    # A newly seeded worktree can still have its parent's graph. Reuse
+    # the incremental writer before the upgrade stamps the branch commit.
+    if head and state.get("last_sync_commit") != head:
+        from repowise.cli.commands.update_cmd.command import run_update
+        from repowise.core.update_lock import release_own_update_lock
+
+        try:
+            run_update(
+                path=str(repo_path), no_workspace=True, index_only=True, defer_docs=True, yes=yes
+            )
+        finally:
+            release_own_update_lock(repo_path)
+        state = load_state(repo_path)
+
     provider = _resolve_upgrade_provider(provider_name, model, repo_path, state)
     keyless = provider is None
 
@@ -834,6 +848,13 @@ def upgrade_to_full(
     # Released when this function returns (success, cost-gate Abort or failure),
     # not at process exit.
     try:
+        if head and (
+            load_state(repo_path).get("last_sync_commit") != head
+            or get_head_commit(repo_path) != head
+        ):
+            raise click.ClickException(
+                "The graph is not current. Retry the full upgrade after catch-up."
+            )
         try:
             run_async(recover_pending_decision_vectors(repo_path))
         except DecisionVectorRecoveryError as exc:

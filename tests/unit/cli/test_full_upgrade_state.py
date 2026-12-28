@@ -220,6 +220,7 @@ def test_upgrade_completion_records_consumed_inputs(
     repo = _repo(tmp_path)
     prior = load_state(repo)
     prior.update(
+        last_sync_commit="current-head",  # Only generation inputs changed.
         config_fingerprint=config_fingerprint(repo),
         config_dependency_fingerprints=config_dependency_fingerprints(repo),
         renderer_fingerprint=_current_renderer_fingerprint(repo),
@@ -271,3 +272,37 @@ def test_upgrade_completion_records_consumed_inputs(
     assert state["full_upgrade"]["status"] == "complete"
     if pinned_embedder:
         assert (repo / ".repowise" / "config.yaml").read_bytes() == before_config
+
+
+@pytest.mark.parametrize("caught_up", [True, False])
+def test_upgrade_does_not_stamp_a_copied_graph_as_the_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caught_up: bool
+) -> None:
+    import click
+
+    from repowise.cli.commands.update_cmd import command
+
+    repo = _repo(tmp_path)
+    _provider(monkeypatch)
+    monkeypatch.setattr(upgrade_flow, "get_head_commit", lambda _: "branch")
+    calls = []
+
+    def catch_up(**kwargs):
+        calls.append(kwargs)
+        if caught_up:
+            save_state(repo, {**load_state(repo), "last_sync_commit": "branch"})
+
+    async def check_graph(*args, **kwargs):
+        assert load_state(repo)["last_sync_commit"] == "branch"
+        raise RuntimeError("ready for documentation")
+
+    monkeypatch.setattr(command, "run_update", catch_up)
+    monkeypatch.setattr(upgrade_flow, "_run_upgrade", check_graph)
+    error = RuntimeError if caught_up else click.ClickException
+    with pytest.raises(error, match="ready for documentation" if caught_up else "graph"):
+        upgrade_flow.upgrade_to_full(
+            repo, provider_name=None, model=None, reasoning=None, concurrency=1, yes=True
+        )
+    assert len(calls) == 1
+    assert calls[0]["index_only"] and calls[0]["defer_docs"] and calls[0]["no_workspace"]
+    assert load_state(repo)["last_sync_commit"] == ("branch" if caught_up else "old")
