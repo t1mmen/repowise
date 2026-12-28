@@ -43,7 +43,7 @@ class _Slot:
 # resolution made in a nested task still reaches the envelope.
 _SLOT: ContextVar[_Slot | None] = ContextVar("_repowise_caller_checkout", default=None)
 
-# A server started in a worktree that reads its main checkout's index: every
+# A server started in a linked worktree: every
 # call is made on the worktree's behalf unless it names another checkout.
 _server_caller: CallerCheckout | None = None
 _launch_marker: tuple[int, int] | None = None
@@ -69,8 +69,15 @@ def default_worktree() -> Path | None:
         marker = (caller.caller / ".git").stat()
     except OSError as exc:
         raise LookupError("The launch worktree is gone. Restart in the intended checkout.") from exc
-    if not match or match.same_checkout or (marker.st_dev, marker.st_ino) != _launch_marker:
+    if (
+        not match
+        or match.same_checkout != caller.own_index
+        or (marker.st_dev, marker.st_ino) != _launch_marker
+    ):
         raise LookupError("The launch worktree changed. Restart in the intended checkout.")
+    if caller.own_index:
+        _note(caller)
+        return None  # The default context already serves this checkout.
     # A client may have created an empty database before the first update.
     if not (caller.caller / ".repowise" / "state.json").is_file():
         _note(caller)

@@ -290,3 +290,15 @@ def test_default_follows_a_late_seed_and_rejects_a_replaced_worktree(checkouts, 
             await _helpers._open_repo_context(None)
 
     asyncio.run(scenario())
+
+
+def test_default_names_an_already_indexed_worktree(checkouts, call, monkeypatch):
+    wt = checkouts.wt
+    monkeypatch.setattr(_checkout, "_server_caller", None)
+    monkeypatch.setattr(_checkout, "_launch_marker", None)
+    _checkout.serve_worktree(wt, wt)
+    assert _checkout.default_worktree() is None
+    assert _checkout.checkout_meta() == {"served_checkout": str(wt)}
+    _git(checkouts.repo, "worktree", "move", str(wt), str(wt.with_name("gone")))
+    with pytest.raises(LookupError, match="worktree"):
+        _checkout.default_worktree()

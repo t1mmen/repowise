@@ -228,13 +228,17 @@ def _start(
     load_dotenv(repo_path)
 
     workspace = _workspace_summary(repo_path, no_workspace=no_workspace)
-    if borrowed is not None and workspace is None:
+    if workspace is None and (borrowed is not None or (repo_path / ".git").is_file()):
+        from repowise.core.git_head import linked_worktree_base
         from repowise.server.mcp_server import _checkout
 
         # Ceiling: single-repo only; a workspace server answers a worktree
         # path passed as `repo`, and a default caller there needs the
         # registry to know which member the worktree belongs to.
-        _checkout.serve_worktree(worktree, repo_path)
+        if borrowed is not None:
+            _checkout.serve_worktree(worktree, repo_path)
+        elif linked_worktree_base(repo_path) is not None:
+            _checkout.serve_worktree(repo_path, repo_path)
     if workspace is None and not has_repo_index(repo_path):
         warn(
             f"No .repowise directory found at {repo_path}.\nRun 'repowise init' first to generate documentation."
