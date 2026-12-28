@@ -78,6 +78,15 @@ class Special extends Order { size() {} }
 """
 
 
+def test_parameter_named_use_keeps_calls_in_the_file(one) -> None:
+    assert one("""
+type Handler = { run: (use: string) => void };
+class Item { save() {} }
+const item = new Item();
+item.«call»save();
+""") == {"call": "Item.save"}
+
+
 def test_every_form_of_a_receiver_is_typed(one) -> None:
     found = one(_SHOP + """
 class Shop {

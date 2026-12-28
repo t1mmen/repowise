@@ -142,13 +142,23 @@ def _is_slice(expr: Expr) -> bool:
     return bool(expr[1]) and not isinstance(expr[1][0], str)
 
 
+def _is_use(expr: Expr) -> bool:
+    """A parameter named ``use`` can start a tuple too. Only a reference holds definition IDs."""
+    return (
+        len(expr) == 2
+        and expr[0] == "use"
+        and isinstance(expr[1], tuple)
+        and all(isinstance(i, int) for i in expr[1])
+    )
+
+
 def _ids_in(expr: Expr, found: list[int]) -> None:
     """Add the numbers of the definitions *expr* uses to *found*, from left to right."""
     if not expr:
         return
     if _is_slice(expr):
         return
-    if expr[0] == "use":
+    if _is_use(expr):
         found += expr[1]
         return
     for part in expr:
@@ -159,6 +169,6 @@ def _ids_in(expr: Expr, found: list[int]) -> None:
 def _renumbered(expr: Any, order: dict[int, int]) -> Any:
     if not isinstance(expr, tuple) or not expr or _is_slice(expr):
         return expr
-    if expr[0] == "use":
+    if _is_use(expr):
         return ref(order[i] for i in expr[1])
     return tuple([_renumbered(p, order) if isinstance(p, tuple) else p for p in expr])
