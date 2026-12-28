@@ -255,3 +255,38 @@ def test_a_retired_index_closes_when_its_timer_is_cancelled(monkeypatch) -> None
         assert closed == ["x"] and not _checkout._retiring
 
     asyncio.run(scenario())
+
+
+def test_default_follows_a_late_seed_and_rejects_a_replaced_worktree(checkouts, call, monkeypatch):
+    from repowise.server.mcp_server import _helpers, _state
+
+    wt, repo = checkouts.wt, checkouts.repo
+    monkeypatch.setattr(_checkout, "_server_caller", None)
+    monkeypatch.setattr(_state, "_registry", None)
+    monkeypatch.setattr(_state, "_repo_path", str(repo))
+
+    async def keep(ctx):
+        return ctx
+
+    async def own(alias, root):
+        return SimpleNamespace(path=root)
+
+    monkeypatch.setattr(_helpers, "_keep_to_served_repo", keep)
+    monkeypatch.setattr(_checkout, "own_index_context", own)
+    _checkout.serve_worktree(wt, repo)
+
+    async def scenario():
+        assert (await _helpers._open_repo_context(None)).path == repo
+        index = wt / ".repowise"
+        index.mkdir()
+        (index / "wiki.db").touch()
+        assert (await _helpers._open_repo_context(None)).path == repo
+        (index / "state.json").write_text("{}")
+        assert (await _helpers._open_repo_context(None)).path == wt
+        assert _checkout.checkout_meta()["served_checkout"] == str(wt)
+        _git(repo, "worktree", "move", str(wt), str(wt.with_name("moved")))
+        _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+        with pytest.raises(LookupError, match="worktree"):
+            await _helpers._open_repo_context(None)
+
+    asyncio.run(scenario())

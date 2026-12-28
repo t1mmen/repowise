@@ -313,6 +313,8 @@ async def _open_repo_context(repo: str | None) -> Any:
             own = await _single_repo_checkout(repo)
             if own is not None:
                 return own
+        elif (root := _checkout.default_worktree()) is not None:
+            return await _checkout.own_index_context("default", root)
 
         ctx = RepoContext(
             alias="default",

@@ -46,12 +46,36 @@ _SLOT: ContextVar[_Slot | None] = ContextVar("_repowise_caller_checkout", defaul
 # A server started in a worktree that reads its main checkout's index: every
 # call is made on the worktree's behalf unless it names another checkout.
 _server_caller: CallerCheckout | None = None
+_launch_marker: tuple[int, int] | None = None
 
 
 def serve_worktree(worktree: Path, served: Path) -> None:
     """Answer calls for *worktree* from *served*'s index (see ``repowise mcp``)."""
-    global _server_caller
+    global _server_caller, _launch_marker
+    marker = (worktree / ".git").stat()
+    _launch_marker = marker.st_dev, marker.st_ino
     _server_caller = CallerCheckout(worktree, served)
+
+
+def default_worktree() -> Path | None:
+    """A borrowed index is temporary. Recheck the original checkout on each request."""
+    from repowise.core.git_head import match_checkout
+
+    caller = _server_caller
+    if caller is None:
+        return None
+    match = match_checkout(caller.caller, caller.served)
+    try:
+        marker = (caller.caller / ".git").stat()
+    except OSError as exc:
+        raise LookupError("The launch worktree is gone. Restart in the intended checkout.") from exc
+    if not match or match.same_checkout or (marker.st_dev, marker.st_ino) != _launch_marker:
+        raise LookupError("The launch worktree changed. Restart in the intended checkout.")
+    # A client may have created an empty database before the first update.
+    if not (caller.caller / ".repowise" / "state.json").is_file():
+        _note(caller)
+        return None
+    return match.checkout if note_match(match, caller.served) else None
 
 
 def open_call() -> Any:
