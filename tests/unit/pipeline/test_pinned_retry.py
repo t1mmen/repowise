@@ -38,6 +38,35 @@ def test_pinned_retry_reuses_graph_and_history(tmp_path, monkeypatch):
     monkeypatch.setenv("PAM_REPOWISE_PIN", pin)
     assert progress(root) is not None
 
+    from repowise.core.ingestion import ChangeDetector, parser
+
+    parsed = []
+    original = parser.parse_file
+
+    def interrupt_second(info, source, *args, **kwargs):
+        parsed.append(source)
+        if len(parsed) == 2:
+            raise KeyboardInterrupt
+        return original(info, source, *args, **kwargs)
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(parser, "parse_file", interrupt_second)
+        before = b"def previous(): return 0\n"
+        after = target.read_bytes()
+        detector = ChangeDetector(root)
+        old = detector.parse_bytes(before, target.name)
+        with pytest.raises(KeyboardInterrupt):
+            detector.parse_bytes(after, target.name)
+        retry = ChangeDetector(root)
+        recovered = retry.parse_bytes(before, target.name)
+        current = retry.parse_bytes(after, target.name)
+        assert parsed == [before, after, after]
+        assert old.symbols == recovered.symbols and recovered.symbols[0].name == "previous"
+        assert current.symbols[0].name == "first"
+        assert old.file_info is not recovered.file_info
+        retry.parse_bytes(after, "other.py")
+        assert len(parsed) == 4
+
     async def no_seed(*args, **kwargs):
         return None, None
 

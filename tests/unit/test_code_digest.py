@@ -38,6 +38,7 @@ _NOT_GRAPH_SOURCES = {
     "platform/offline.py",
     "registry/plugins.py",
     "repo_formatters.py",
+    "update_progress.py",
     "upgrade/version.py",
 }
 #: Its own metrics, read after the graph is built.

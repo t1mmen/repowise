@@ -15,6 +15,7 @@ Key design decisions:
 from __future__ import annotations
 
 import difflib
+import hashlib
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -736,6 +737,8 @@ class ChangeDetector:
         """Parse one file's *source* as *path* with the repository's parser, or ``None``."""
         from datetime import datetime
 
+        from repowise.core.update_progress import progress
+
         from .document_extractors import (
             document_extractor_for_path,
             source_fingerprint,
@@ -772,8 +775,20 @@ class ChangeDetector:
         try:
             if extractor_name is not None:
                 return self._parse_document(file_info, source)
+            digest = source_fingerprint(file_info, source)
+            checkpoint = progress(self.repo_path)
+            if checkpoint is not None:
+                # A diff needs both versions at the same path before graph construction.
+                key = hashlib.sha256(repr((path, lang, digest)).encode()).hexdigest()
+                name = f"diff-{key}.pkl"
+                saved = checkpoint.read(name)
+                if saved is not None:
+                    saved.file_info = file_info
+                    return saved
             parsed = parse_file(file_info, source)
-            parsed.content_hash = source_fingerprint(file_info, source)
+            parsed.content_hash = digest
+            if checkpoint is not None:
+                checkpoint.write(name, parsed)
             return parsed
         except Exception as exc:
             from .document_extractors import DocumentExtractionError
