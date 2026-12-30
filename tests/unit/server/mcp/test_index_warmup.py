@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 
 import pytest
 
@@ -53,10 +54,12 @@ async def test_first_questions_after_a_warmup_build_nothing_new(setup_mcp, cold_
 
 
 @pytest.mark.asyncio
-async def test_warmup_is_skipped_when_free_memory_is_short(monkeypatch):
+@pytest.mark.parametrize("free", [1, None])
+async def test_mac_skips_warmup_without_known_headroom(monkeypatch, free):
     # A previous session may have finished warming on a different event loop.
     await _warmup.stop()
-    monkeypatch.setattr("repowise.core.procutils.available_memory_bytes", lambda: 1)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr("repowise.core.procutils.available_memory_bytes", lambda: free)
     _warmup.start()
     try:
         assert _warmup._task is None
@@ -132,7 +135,7 @@ async def test_stop_cancels_a_warmup_in_flight(monkeypatch):
         await asyncio.sleep(60)
 
     monkeypatch.setattr(_warmup, "warm_index_caches", _slow)
-    monkeypatch.setattr("repowise.core.procutils.available_memory_bytes", lambda: None)
+    monkeypatch.setattr("repowise.core.procutils.available_memory_bytes", lambda: 8 << 30)
     _warmup.start()
     task = _warmup._task
     await started.wait()

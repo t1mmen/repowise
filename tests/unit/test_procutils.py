@@ -130,7 +130,30 @@ def test_ancestor_chain_excludes_self_and_has_no_duplicates() -> None:
 
 
 class TestAvailableMemory:
-    """Linux counts what it can free, and a container counts its own limit."""
+    @pytest.mark.parametrize(
+        ("reply", "expected"),
+        [
+            ("1\n16384\n100\n200\n", 300 * 16384),
+            ("1\n4096\n100\n200\n", 300 * 4096),
+            ("2\n16384\n100\n900000\n", 0),
+            ("4\n16384\n100\n900000\n", 0),
+            ("1\n16384\n100\n", None),
+            ("1\n16384\n-1\n200\n", None),
+            ("unknown\n", None),
+        ],
+    )
+    def test_mac_pressure_overrides_reclaimable_cache(self, monkeypatch, reply, expected):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: reply)
+        assert procutils.available_memory_bytes() == expected
+
+    def test_mac_timed_out_probe_is_unknown(self, monkeypatch):
+        def slow(*args, **kwargs):
+            raise subprocess.TimeoutExpired("sysctl", kwargs["timeout"])
+
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(subprocess, "check_output", slow)
+        assert procutils.available_memory_bytes() is None
 
     def test_page_cache_counts_as_available(self, tmp_path):
         meminfo = tmp_path / "meminfo"
@@ -206,6 +229,7 @@ class TestAvailableMemory:
         [(900, 300, 300), (300, 900, 300), (900, None, 900), (None, 300, 300)],
     )
     def test_the_smaller_one_counts(self, monkeypatch, machine, container, expected):
+        monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr(procutils, "_proc_mem_available", lambda: machine)
         monkeypatch.setattr(procutils, "_container_memory_left", lambda: container)
         assert procutils.available_memory_bytes() == expected

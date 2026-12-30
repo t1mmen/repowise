@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import sys
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -204,6 +205,9 @@ def start() -> None:
     from repowise.core.procutils import available_memory_bytes
 
     free = available_memory_bytes()
+    if free is None and sys.platform == "darwin":
+        _log.info("repowise MCP: skipping cache warmup, macOS memory pressure unavailable")
+        return
     if free is not None and free < _memory_needed():
         _log.info("repowise MCP: skipping cache warmup, %d MB free", free // 2**20)
         return

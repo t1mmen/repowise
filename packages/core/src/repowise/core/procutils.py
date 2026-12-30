@@ -378,6 +378,8 @@ def ancestor_chain(pid: int | None = None, max_depth: int = 12) -> list[ProcInfo
 
 def available_memory_bytes() -> int | None:
     """Memory this process may still take, best effort: free on the machine, within its limits."""
+    if sys.platform == "darwin":
+        return _mac_available_memory()
     if os.name == "nt":
         try:
             import ctypes
@@ -408,6 +410,32 @@ def available_memory_bytes() -> int | None:
         return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
     except (AttributeError, OSError, TypeError, ValueError):
         return None
+
+
+def _mac_available_memory() -> int | None:
+    """Estimate headroom from free and pageable file-backed pages at normal pressure."""
+    try:
+        output = subprocess.check_output(
+            [
+                "/usr/sbin/sysctl",
+                "-n",
+                "kern.memorystatus_vm_pressure_level",
+                "hw.pagesize",
+                "vm.page_free_count",
+                "vm.page_pageable_external_count",
+            ],
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1,
+        )
+        pressure, page_size, free, files = map(int, output.split())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if page_size <= 0 or min(free, files) < 0:
+        return None
+    # File cache can be active. Trust the kernel's warning over a large estimate.
+    return (free + files) * page_size if pressure == 1 else 0
 
 
 def _proc_mem_available(meminfo: Path = Path("/proc/meminfo")) -> int | None:
