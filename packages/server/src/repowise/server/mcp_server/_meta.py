@@ -222,9 +222,13 @@ def resolve_indexed_commit(head_commit: str | None, local_path: str | None) -> s
     calls the same index unknown. ``None`` when the two stamps diverge. Hosted
     indexes have no state file and keep the DB value.
     """
-    from repowise.core.workspace.update import resolve_indexed_commit as _resolve
+    return _commit_record(head_commit, local_path).sha
 
-    return _resolve(Path(local_path) if local_path else None, head_commit).sha
+
+def _commit_record(head_commit: str | None, local_path: str | None):
+    from repowise.core.workspace.state import resolve_indexed_commit as resolve
+
+    return resolve(Path(local_path) if local_path else None, head_commit)
 
 
 # (local_path, indexed_sha, live_sha) -> files changed between the two commits,
@@ -626,15 +630,23 @@ def freshness_from_repo(
     # ``root``: the served checkout (see served_root), resolved here when omitted.
     local_path = root or served_root(repository)
     # state.json and the DB row reconciled by the shared resolver.
-    indexed_full = resolve_indexed_commit(
-        getattr(repository, "head_commit", None) or None, local_path
-    )
+    commit = _commit_record(getattr(repository, "head_commit", None) or None, local_path)
+    indexed_full = commit.sha
+    if commit.problem:
+        out["stale_warning"] = _checkout.stale_fact(
+            "an unconfirmed index", "matches may be missing or out of date"
+        )
     if indexed_full:
         out["indexed_commit"] = indexed_full[:12] if isinstance(indexed_full, str) else indexed_full
 
     borrowed = _checkout.borrowed_checkout(local_path)
     if borrowed is not None:
         out.update(_borrowed_freshness(borrowed, indexed_full, targets, local_path, repo_level))
+        if commit.problem:
+            out["stale_warning"] = _checkout.stale_fact(
+                f"an unconfirmed index at {borrowed.served}",
+                f"matches for {borrowed.caller} may be missing or out of date",
+            )
         return out
 
     live_full = read_live_head(local_path)

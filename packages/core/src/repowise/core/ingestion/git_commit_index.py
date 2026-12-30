@@ -610,15 +610,15 @@ def _report(stats_sink: dict[str, int | bool] | None, *, succeeded: bool, commit
 def _depth_newer_than(
     repo: object,
     commit_limit: int,
-    since_ts: int,
+    since_ts: int | None,
     *,
     known_shas: frozenset[str] | set[str] | None = None,
 ) -> int | None:
-    """How deep in the window the commits newer than *since_ts* reach.
+    """How deep in the window the requested commits reach.
 
     ``None`` when git fails. A ``%H %ct``-only pass is cheap next to the numstat
     walk, and both traverse the same revisions in the same order, so every
-    commit past this depth is one the walk's ``ts <= since_ts`` check drops.
+    commit past this depth would already be skipped by the capture filter.
     """
     fmt = "%H %ct" if known_shas is not None else "%ct"
     try:
@@ -640,12 +640,14 @@ def _depth_newer_than(
 
 def _entry_needed(
     entry: str,
-    since_ts: int,
+    since_ts: int | None,
     known_shas: frozenset[str] | set[str] | None,
 ) -> bool:
     parts = entry.split()
     if not parts:
         return False
+    if since_ts is None:
+        return known_shas is None or parts[0] not in known_shas
     if len(parts) == 1:
         return _stamp_after(parts[0], since_ts, allow_equal=known_shas is not None)
     sha, stamp = parts[0], parts[1]
@@ -896,10 +898,9 @@ def load_commit_index(
     no extra git pass — and lets the caller build per-commit rows downstream
     (see :mod:`git_indexer.commit_rows`).
 
-    When *since_ts* is supplied (unix seconds), commits at or before it are
-    skipped — used by the incremental path to capture only commits newer than
-    the newest already-persisted one, so the commits surface stays current
-    without re-walking the full window. Default (``None``) processes the whole
+    With *known_shas* alone the incremental path skips commits by identity,
+    even when a merge introduces older work. With *since_ts* the known set
+    breaks ties at that timestamp. Default (``None``) processes the whole
     depth.
 
     *provenance_classifier* (an
@@ -923,11 +924,9 @@ def load_commit_index(
     """
     _report(stats_sink, succeeded=False, commits=0)
 
-    # With *since_ts* only the prefix newer than it is asked of git; the
-    # ``ts <= since_ts`` check in the walk stays, this only stops git from
-    # diffing commits whose fate is already known.
+    # Diff only through the last missing commit, then filter the prefix again.
     depth = commit_limit
-    if since_ts is not None:
+    if since_ts is not None or known_shas is not None:
         newer = _depth_newer_than(repo, commit_limit, since_ts, known_shas=known_shas)
         if newer is None:
             return {}
@@ -1006,7 +1005,8 @@ def _commits_after(
         ts = parsed[0]["ts"]
         sha = parsed[0].get("sha")
         if since_ts is None:
-            yield parsed
+            if known_shas is None or sha not in known_shas:
+                yield parsed
         elif known_shas is not None:
             if ts > since_ts or (ts == since_ts and sha not in known_shas):
                 yield parsed

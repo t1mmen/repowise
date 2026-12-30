@@ -344,6 +344,32 @@ def test_a_page_the_run_only_marks_stale_is_stale_after_a_stop(repo, monkeypatch
     assert lagging > {"file_page:a.py", "file_page:b.py"}, stopped
 
 
+def test_interrupted_index_only_rechecks_a_reverted_change(repo, monkeypatch) -> None:
+    from repowise.core.pipeline.incremental import persist_index
+
+    root, first = repo
+    _add_function(root)
+    _commit(root, "add gamma")
+    args = ["update", str(root), "--index-only", "--defer-docs", "--no-workspace"]
+
+    async def interrupt_after_commit(ctx):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(persist_index, "save_graph_snapshot", interrupt_after_commit)
+        stopped = CliRunner().invoke(cli, args)
+        release_update_lock(root)
+    assert stopped.exit_code != 0
+    assert _symbols(root) == {"alpha", "beta", "gamma"}
+    assert _state(root)["last_sync_commit"] == first
+
+    _git(root, "checkout", "-q", "--detach", first)
+    retry = CliRunner().invoke(cli, args)
+    release_update_lock(root)
+    assert retry.exit_code == 0, retry.output
+    assert _symbols(root) == {"alpha", "beta"}
+
+
 def test_an_index_only_update_leaves_the_pages_to_the_next_docs_run(repo, monkeypatch) -> None:
     root, first = repo
     (root / "notes.md").write_text("# Notes\n\nThe first text.\n", encoding="utf-8")

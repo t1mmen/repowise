@@ -2203,6 +2203,16 @@ def _report_page_plan(run: UpdateRun) -> None:
         console.print(f"Pages to decay: [yellow]{len(affected.decay_only)}[/yellow]")
 
 
+def _defer_analysis(run: UpdateRun) -> bool:
+    # Only the background code pass opts in. A config edit may require a
+    # complete health rebuild before its fingerprint can advance.
+    return bool(
+        run.defer_docs and run.index_only and not run.working_tree_only
+        and os.getenv("REPOWISE_DEFER_ANALYSIS") == "1"
+        and run.config is not None and not run.config.health_changed
+    )
+
+
 def _analyze_changes(run: UpdateRun) -> None:
     """Partial health, dead code and doc drift over the changed files."""
     # Unchanged files' pages need the complexity and git rows only the store still holds.
@@ -2219,7 +2229,12 @@ def _analyze_changes(run: UpdateRun) -> None:
     )
 
     # Stored git rows and p80 keep the dead-code and hotspot gates repo-wide.
-    if not run.working_tree_only:
+    if _defer_analysis(run):
+        # Replay the changed paths on the next docs run. Keep the repo-wide
+        # rescore due even if the code index already matches HEAD.
+        run.state["health_analyzer_version"] = 0
+        console.print("Code refresh: health, dead code and doc drift deferred.")
+    elif not run.working_tree_only:
         _run_partial_analyses(run)
 
     # The transient BlameIndex must not reach persistence or generation.
@@ -2525,6 +2540,16 @@ def _render_template_page_set(
     return pages
 
 
+def _mark_index_write(run: UpdateRun, *, docs: bool) -> None:
+    """An interruption after commit can leave rows even a Git revert cannot reveal."""
+    stored = load_state(run.repo_path)
+    # Deferred analysis needs the same paths as deferred pages, even across
+    # a commit which reverses the change before the next full run.
+    for state in (stored, run.state) if docs or _defer_analysis(run) else (stored,):
+        record_index_ahead(state, run.file_diffs, run.config.curr_dependency_fps)
+    save_state(run.repo_path, stored)
+
+
 def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     config = run.config
     assert config is not None
@@ -2541,6 +2566,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     )
     if template_wiki and pages.renderer_render_ok:
         record_wiki_rebuilt(run)
+    _mark_index_write(run, docs=False)
     _persist_index_only_update(
         run.repo_path,
         run.graph_builder,
@@ -2564,6 +2590,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         exclude_patterns=run.exclude_patterns,
         head_ts=run.head_ts,
         force_full_rescore=config.health_changed,
+        defer_health=_defer_analysis(run),
         full_git_summary=(run.full_git_summaries[0] if run.full_git_summaries else None),
         unchecked_repair=run.unchecked_repair,
         content_snapshot=run.content_snapshot,
@@ -2795,11 +2822,7 @@ def _save_index(run: UpdateRun) -> IndexSave:
         timings=run.timings,
     )
     _stage(run, "persist")
-    # On the stored state now, and on the run's for every later save of it.
-    stored = load_state(run.repo_path)
-    for state in (stored, run.state):
-        record_index_ahead(state, run.file_diffs, run.config.curr_dependency_fps)
-    save_state(run.repo_path, stored)
+    _mark_index_write(run, docs=True)
     with _errors_reported(run):
         run_async(save_index(write))
     _rescore_after_persist(run, write.failed_steps)

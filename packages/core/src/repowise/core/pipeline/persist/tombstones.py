@@ -182,6 +182,30 @@ async def mark_tombstone_pages(
     return marked
 
 
+async def retire_returned_file_deletions(
+    session: Any, repo_id: str, paths: Iterable[str]
+) -> None:
+    """The file is indexed again. Its old documentation must stay hidden."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.crud.tombstoned_pages import announces_deletion
+    from repowise.core.persistence.models import Page
+
+    pages = await scalars_in(
+        session,
+        select(Page).where(
+            Page.repository_id == repo_id,
+            Page.freshness_status == "tombstone",
+            Page.page_type.in_(FILE_BACKED_PAGE_TYPES),
+        ),
+        Page.target_path,
+        list(set(paths)),
+    )
+    for page in pages:
+        if announces_deletion(page):
+            _tombstone(page, [], TOMBSTONE_RETIRED)
+
+
 async def tombstone_file_pages_outside_scope(
     session: Any, repo_id: str, current_file_paths: set[str]
 ) -> list[str]:

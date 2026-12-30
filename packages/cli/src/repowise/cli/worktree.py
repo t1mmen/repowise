@@ -14,8 +14,8 @@ import sqlite3
 import subprocess
 import tempfile
 import time
-import uuid
-from contextlib import closing
+from collections.abc import Callable
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 from repowise.cli.helpers import (
@@ -25,8 +25,11 @@ from repowise.cli.helpers import (
     console,
     warn,
 )
+from repowise.core.procutils import try_lock_file
 
 _SEED_TEMPDIR_STALENESS_SECS = 3600
+_STAGE_PREFIX = ".repowise-seed-v2-"
+_STAGE_IGNORE = b"# RepoWise seed in progress\n*\n"
 
 
 def _git_output(args: list[str], cwd: Path) -> str:
@@ -56,14 +59,63 @@ def base_is_seedable(base: Path) -> bool:
     ).exists()
 
 
+def _stage_index(root: Path, stack: ExitStack) -> Path:
+    # Keep the atomic rename on the checkout's filesystem. The copy has its
+    # own .gitignore, so hide the entire staging area one directory above it.
+    folder = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=root))
+    stack.callback(_discard_stage, folder)
+    guard = stack.enter_context((folder / ".gitignore").open("xb"))
+    if not try_lock_file(guard):
+        raise OSError("Cannot lock seed staging directory")
+    guard.write(_STAGE_IGNORE)
+    guard.flush()
+    return folder / "index"
+
+
+def _discard_stage(folder: Path) -> None:
+    # Remove contents before the ignore marker. If restoring the old index
+    # failed, leave its only remaining copy private for recovery.
+    shutil.rmtree(folder / "index", ignore_errors=True)
+    if not (folder / "index").exists() and not (folder / "previous").exists():
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def reclaim_interrupted_seeds(
+    root: Path, *, disposable: Callable[[Path], bool] | None = None
+) -> bool:
+    """Recover staged copies. A previous checkout needs separate proof of disposal."""
+    reclaimed = False
+    for folder in root.glob(_STAGE_PREFIX + "*"):
+        guard = folder / ".gitignore"
+        try:
+            if folder.is_symlink() or guard.is_symlink() or not guard.is_file():
+                continue
+            # The kernel releases a dead writer's lock. Age alone would
+            # also catch a slow live snapshot.
+            with guard.open("r+b") as f:
+                if not try_lock_file(f) or f.read(len(_STAGE_IGNORE) + 1) != _STAGE_IGNORE:
+                    continue
+            previous = folder / "previous"
+            if previous.exists() and disposable is not None and disposable(previous):
+                shutil.rmtree(previous)
+            _discard_stage(folder)
+            reclaimed = True
+        except OSError:
+            continue
+    return reclaimed
+
+
 def sweep_stale_seed_backups(paths: list[Path]) -> None:
     """Remove leftovers from previously disrupted seeds."""
     now = time.time()
-    for root in paths:
+    for root in set(paths):
+        reclaim_interrupted_seeds(root)
         for glob_pattern in (".repowise.bak.*", ".repowise-seed-*"):
             for p in root.glob(glob_pattern):
                 if p.is_dir():
                     try:
+                        if p.name.startswith(_STAGE_PREFIX):
+                            continue  # Only reclaim these with the lock above.
                         if ".repowise.bak." in p.name:
                             shutil.rmtree(p, ignore_errors=True)
                         else:
@@ -230,8 +282,7 @@ def seed_index_from_base(
     if not dry_run:
         sweep_stale_seed_backups([root, *repo_paths])
 
-    temp_dirs: list[tuple[Path, Path]] = []
-    success = True
+    sources: list[tuple[Path, Path]] = []
 
     for r_path in repo_paths:
         r_rel = r_path.relative_to(root)
@@ -239,8 +290,7 @@ def seed_index_from_base(
 
         if not base_is_seedable(src_repo):
             console.print(f"[yellow]Seed source {src_repo} is missing .repowise state/db.[/yellow]")
-            success = False
-            break
+            return False
 
         if _get_initial_commit(src_repo) != _get_initial_commit(r_path) or not _get_initial_commit(
             src_repo
@@ -249,15 +299,13 @@ def seed_index_from_base(
                 f"[yellow]Seed source {src_repo} does not share the same initial "
                 f"commit as this checkout.[/yellow]"
             )
-            success = False
-            break
+            return False
 
         state_data = json.loads((src_repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
         last_sync_commit = state_data.get("last_sync_commit")
         if not last_sync_commit:
             console.print(f"[yellow]Seed source {src_repo} has no last_sync_commit.[/yellow]")
-            success = False
-            break
+            return False
 
         refusal = _seed_commit_refusal(r_path, last_sync_commit, require_ancestor=require_ancestor)
         if refusal is not None:
@@ -265,8 +313,7 @@ def seed_index_from_base(
                 f"[yellow]Seed source {src_repo} last_sync_commit "
                 f"{last_sync_commit[:8]} {refusal}.[/yellow]"
             )
-            success = False
-            break
+            return False
 
         source_head = _git_output(["rev-parse", "HEAD"], src_repo)
         if source_head and last_sync_commit != source_head:
@@ -275,78 +322,67 @@ def seed_index_from_base(
                 f"from last synced commit {last_sync_commit[:8]}.[/dim]"
             )
 
-        if dry_run:
-            continue
-
-        try:
-            temp_dir = Path(tempfile.mkdtemp(prefix=".repowise-seed-", dir=r_path))
-            temp_dirs.append((r_path, temp_dir))
-
-            # The base's update markers belong to the base: a copied lock
-            # would defer this checkout's update to a run that never covers it.
-            _copy_seed_tree(src_repo / ".repowise", temp_dir)
-
-            # Since config.yaml is copied atomically alongside state.json, the
-            # config_fingerprint remains valid.
-            st_data = json.loads((temp_dir / "state.json").read_text(encoding="utf-8"))
-
-            if include_submodules is not None:
-                state_include = st_data.get("include_submodules", False)
-                if include_submodules != state_include:
-                    warn(
-                        f"--include-submodules={include_submodules} "
-                        f"conflicts with copied state ({state_include}). Seeded state "
-                        f"will take precedence."
-                    )
-
-            (temp_dir / "state.json").write_text(json.dumps(st_data, indent=2), encoding="utf-8")
-
-            _adopt_repository_identity(temp_dir, src_repo=src_repo, dest_repo=r_path)
-        except Exception as e:
-            console.print(f"[yellow]Error staging seed for {r_path}: {e}.[/yellow]")
-            success = False
-            break
-
-    if not success:
-        for _, temp_dir in temp_dirs:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-        return False
+        sources.append((r_path, src_repo))
 
     if dry_run:
         return True
 
-    backups_created: list[tuple[Path, Path]] = []
-    renamed_targets: list[Path] = []
+    with ExitStack() as stack:
+        temp_dirs: list[tuple[Path, Path]] = []
+        for r_path, src_repo in sources:
+            try:
+                temp_dir = _stage_index(r_path, stack)
+                temp_dirs.append((r_path, temp_dir))
 
-    try:
-        # Pass 1: backup existing
-        for r_path, _ in temp_dirs:
-            target = r_path / ".repowise"
-            if target.exists():
-                backup = r_path / f".repowise.bak.{uuid.uuid4().hex[:8]}"
-                target.rename(backup)
-                backups_created.append((target, backup))
+                # The base's update markers belong to the base: a copied lock
+                # would defer this checkout's update to a run that never covers it.
+                _copy_seed_tree(src_repo / ".repowise", temp_dir)
 
-        # Pass 2: rename temp to target
+                # Since config.yaml is copied atomically alongside state.json, the
+                # config_fingerprint remains valid.
+                st_data = json.loads((temp_dir / "state.json").read_text(encoding="utf-8"))
+
+                if include_submodules is not None:
+                    state_include = st_data.get("include_submodules", False)
+                    if include_submodules != state_include:
+                        warn(
+                            f"--include-submodules={include_submodules} "
+                            f"conflicts with copied state ({state_include}). Seeded state "
+                            f"will take precedence."
+                        )
+
+                (temp_dir / "state.json").write_text(
+                    json.dumps(st_data, indent=2), encoding="utf-8"
+                )
+
+                _adopt_repository_identity(temp_dir, src_repo=src_repo, dest_repo=r_path)
+            except Exception as e:
+                console.print(f"[yellow]Error staging seed for {r_path}: {e}.[/yellow]")
+                return False
+
+        _install_seeds(temp_dirs)
+    return True
+
+
+def _restore_seed(target: Path, temp_dir: Path) -> None:
+    if not temp_dir.exists() and target.exists():
+        target.rename(temp_dir)
+    backup = temp_dir.parent / "previous"
+    if backup.exists():
+        backup.rename(target)
+
+
+def _install_seeds(temp_dirs: list[tuple[Path, Path]]) -> None:
+    # Keep both copies under the same guard. A signal can arrive immediately
+    # after either rename, before Python records that the move succeeded.
+    with ExitStack() as rollback:
         for r_path, temp_dir in temp_dirs:
             target = r_path / ".repowise"
+            rollback.callback(_restore_seed, target, temp_dir)
+            if target.exists():
+                target.rename(temp_dir.parent / "previous")
             temp_dir.rename(target)
-            renamed_targets.append(target)
+        rollback.pop_all()
 
-        # Pass 3: clean backups
-        for _, backup in backups_created:
-            shutil.rmtree(backup, ignore_errors=True)
-    except Exception:
-        # Rollback target renames
-        for target in renamed_targets:
-            shutil.rmtree(target, ignore_errors=True)
-        # Rollback backups
-        for target, backup in backups_created:
-            if backup.exists():
-                backup.rename(target)
-        # Clean temp dirs
-        for _, temp_dir in temp_dirs:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-        raise
-
-    return True
+    for _, temp_dir in temp_dirs:
+        shutil.rmtree(temp_dir.parent / "previous", ignore_errors=True)

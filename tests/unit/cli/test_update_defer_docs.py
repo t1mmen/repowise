@@ -478,3 +478,22 @@ def test_git_refresh_requires_deferred_index_mode_before_writing(
     assert "--refresh-git requires --index-only --defer-docs" in result.stderr
     after = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert after == before
+
+
+def test_navigation_refresh_owes_analysis_to_the_next_full_update(indexed_repo, monkeypatch):
+    repo = indexed_repo
+    (repo / "foo.py").write_text("def new_name():\n    return 2\n")
+    _git(repo, "commit", "-qam", "move name")
+    monkeypatch.setenv("REPOWISE_DEFER_ANALYSIS", "1")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Navigation refresh ran the deferred health pass")
+
+    monkeypatch.setattr(command, "_run_partial_analyses", unexpected)
+    result = _defer(repo)
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    state = load_state(repo)
+    assert state["last_sync_commit"] == _git(repo, "rev-parse", "HEAD").strip()
+    assert state["index_ahead"]["settled"] is True
+    assert "foo.py" in state["index_ahead"]["paths"]
+    assert state["health_analyzer_version"] == 0

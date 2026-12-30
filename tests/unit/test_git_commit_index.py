@@ -185,3 +185,15 @@ def test_load_commit_index_handles_renames() -> None:
     # Churn attributed to the new path
     assert "src/new.py" in index
     assert index["src/new.py"][0].added == 10
+
+
+def test_known_commit_does_not_hide_older_work_merged_later() -> None:
+    repo = MagicMock()
+    commits = [
+        {"sha": sha, "an": "A", "ae": "a@example.org", "ct": stamp, "subj": "change",
+         "files": [(1, 0, "code.py")]}
+        for sha, stamp in [("aaa", 1700000000), ("bbb", 1600000000)]
+    ]
+    repo.git.log.side_effect = ["aaa 1700000000\nbbb 1600000000", _build_log(commits)]
+    rows = load_commit_index(repo, 100, {"code.py"}, known_shas={"aaa"})
+    assert [row.sha for row in rows["code.py"]] == ["bbb"]

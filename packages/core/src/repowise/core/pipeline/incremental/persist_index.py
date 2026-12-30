@@ -192,10 +192,17 @@ async def mark_tombstones(ctx: IncrementalPersist) -> None:
         mark_tombstone_pages,
         tombstone_candidates,
     )
+    from repowise.core.pipeline.persist.tombstones import retire_returned_file_deletions
 
     with timed(ctx.timings, "persist.tombstones"):
         ctx.tombstoned_page_ids += await mark_tombstone_pages(
             ctx.session, ctx.repo_id, tombstone_candidates(ctx.file_diffs)
+        )
+        changed = {fd.path for fd in ctx.file_diffs if fd.status != "deleted"}
+        await retire_returned_file_deletions(
+            ctx.session,
+            ctx.repo_id,
+            (pf.file_info.path for pf in ctx.parsed_files or [] if pf.file_info.path in changed),
         )
 
 

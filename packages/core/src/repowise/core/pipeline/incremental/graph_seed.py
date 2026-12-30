@@ -81,6 +81,7 @@ async def _query_database_stamp(repo_path: Path) -> tuple[str, int, str] | None:
     from sqlalchemy import func, select
 
     from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud.repository import _owner
     from repowise.core.persistence.database import resolve_db_url
     from repowise.core.persistence.models import GraphEdge, Repository
 
@@ -90,7 +91,7 @@ async def _query_database_stamp(repo_path: Path) -> tuple[str, int, str] | None:
             repo_id = (
                 await session.execute(
                     select(Repository.id).where(
-                        Repository.local_path == str(repo_path.resolve())
+                        Repository.local_path == _owner(str(repo_path.resolve()))
                     )
                 )
             ).scalar_one_or_none()

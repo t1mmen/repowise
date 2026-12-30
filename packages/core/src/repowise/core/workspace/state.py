@@ -34,9 +34,21 @@ def read_repo_state(repo_path: Path) -> dict[str, Any]:
         return {}
 
 
+INDEX_AHEAD = "index_ahead"
+
+
+def index_write_pending(state: dict[str, Any]) -> bool:
+    record = state.get(INDEX_AHEAD)
+    return INDEX_AHEAD in state and not (isinstance(record, dict) and record.get("settled") is True)
+
+
 def read_state_commit(repo_path: Path) -> str | None:
-    """Return ``last_sync_commit`` from ``<repo>/.repowise/state.json`` or None."""
-    sha = read_repo_state(repo_path).get("last_sync_commit")
+    """Return the last saved sync commit, even while another update is writing."""
+    return _sync_commit(read_repo_state(repo_path))
+
+
+def _sync_commit(state: dict[str, Any]) -> str | None:
+    sha = state.get("last_sync_commit")
     return str(sha) if sha else None
 
 
@@ -58,7 +70,10 @@ def resolve_indexed_commit(repo_path: Path | None, row_commit: str | None) -> In
     contains the other (a rebase, a restored backup), or a sha git cannot
     read, leave the commit unknown.
     """
-    state = read_state_commit(repo_path) if repo_path is not None else None
+    data = read_repo_state(repo_path) if repo_path is not None else {}
+    if index_write_pending(data):
+        return IndexedCommit(None, "The index update has not finished.")
+    state = _sync_commit(data)
     if not state or not row_commit or state == row_commit:
         return IndexedCommit(state or row_commit)
     older = _older_commit(str(repo_path), state, row_commit)

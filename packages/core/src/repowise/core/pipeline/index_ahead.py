@@ -14,7 +14,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-_KEY = "index_ahead"
+from ..workspace.state import INDEX_AHEAD as _KEY
+from ..workspace.state import index_write_pending
+
 #: Settings the index does not depend on: undoing one must not pay for every page again.
 _PAGE_AREAS = frozenset({"generation", "state_only"})
 
@@ -43,7 +45,7 @@ def read_index_ahead(state: dict[str, Any], *, docs: bool) -> IndexAhead | None:
     if _KEY not in state:
         return None
     record = state[_KEY] if isinstance(state[_KEY], dict) else {}
-    if record.get("settled") is True and not docs:
+    if not docs and not index_write_pending(state):
         return None
     paths, config = record.get("paths"), record.get("config")
     if not isinstance(config, dict) or not config:

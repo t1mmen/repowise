@@ -399,6 +399,7 @@ def _rescore_stale_findings(
     force_full_rescore: bool,
     git_persisted: bool,
     timings: PhaseTimings | None,
+    defer_health: bool = False,
 ) -> tuple[Any, Any, Any]:
     """Re-score health and rescan security repo-wide when they are stale.
 
@@ -414,7 +415,7 @@ def _rescore_stale_findings(
     last_full_rescore_at = state.get("last_full_rescore_at")
     health_analyzer_version = state.get("health_analyzer_version")
     rescored = False
-    if force_full_rescore or full_rescore_due(state, head_ts):
+    if force_full_rescore or (not defer_health and full_rescore_due(state, head_ts)):
         with timed(timings, "rescore"):
             rescored = run_decay_health_rescore(
                 repo_path,
@@ -803,6 +804,7 @@ def _persist_index_only_update(
     vector_store: Any | None = None,
     require_config_rebuild_success: bool = False,
     history_window_changed: bool = False,
+    defer_health: bool = False,
     deferred_page_scope: str | None = None,
     deferred_page_paths: list[str] | None = None,
     stale_config_buckets: Collection[str] = (),
@@ -913,6 +915,7 @@ def _persist_index_only_update(
             exclude_patterns=exclude_patterns,
             force_full_rescore=force_full_rescore,
             git_persisted="Git persist" not in failed_steps,
+            defer_health=defer_health,
             timings=timings,
         )
     )

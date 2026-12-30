@@ -316,6 +316,128 @@ def test_failed_snapshot_preserves_existing_checkout(base_repo: Path, tmp_path: 
     assert not list(wt.glob(".repowise-seed-*"))
 
 
+def test_interrupted_seed_stays_private_and_releases_space(
+    base_repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    import os
+    import time
+
+    import repowise.cli.worktree as w
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    before = subprocess.check_output(["git", "status", "--porcelain", "-uall"], cwd=wt)
+
+    def interrupt(stage: Path, **kwargs) -> None:
+        assert (stage / "wiki.db").exists()
+        assert subprocess.check_output(["git", "status", "--porcelain", "-uall"], cwd=wt) == before
+        # A slow live copy is never eligible for another seed's cleanup.
+        old = time.time() - 7200
+        for folder in wt.glob(".repowise-seed-*"):
+            os.utime(folder, (old, old))
+        w.sweep_stale_seed_backups([wt])
+        assert (stage / "wiki.db").exists()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(w, "_adopt_repository_identity", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        w.seed_index_from_base(
+            root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+        )
+    assert not list(wt.glob(".repowise-seed-*"))
+    assert not (wt / ".repowise").exists()
+
+
+@pytest.mark.parametrize("after_publish", [False, True])
+def test_interrupt_during_seed_swap_restores_private_index(
+    base_repo: Path, tmp_path: Path, monkeypatch, after_publish: bool
+) -> None:
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    target = wt / ".repowise"
+    target.mkdir()
+    (target / "mcp_calls.jsonl").write_text("old")
+    rename = Path.rename
+
+    def interrupt(path, dest):
+        result = rename(path, dest)
+        if (dest == target if after_publish else path == target):
+            monkeypatch.undo()
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(Path, "rename", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        seed_index_from_base(root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False)
+    assert (target / "mcp_calls.jsonl").read_text() == "old"
+    assert not (target / "state.json").exists()
+    assert not list(wt.glob(".repowise.bak.*"))
+    assert not list(wt.glob(".repowise-seed-*"))
+
+
+def test_next_seed_reclaims_a_killed_copy_immediately(base_repo: Path, tmp_path: Path) -> None:
+    import sys
+
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """import os, sys
+from pathlib import Path
+import repowise.cli.worktree as w
+dest, base = map(Path, sys.argv[1:])
+w._adopt_repository_identity = lambda *args, **kw: os._exit(72)
+w.seed_index_from_base(root=dest, repo_paths=[dest], seed_base=base, require_ancestor=False)
+""",
+            str(wt),
+            str(base_repo),
+        ],
+        check=False,
+    )
+    assert child.returncode == 72
+    assert list(wt.glob(".repowise-seed-*"))
+    unrelated = wt / ".repowise-seed-v2-unrelated"
+    unrelated.mkdir()
+    (unrelated / ".gitignore").write_text("*\n", encoding="utf-8")
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False, dry_run=True
+    )
+    assert len(list(wt.glob(".repowise-seed-*"))) == 2
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    assert list(wt.glob(".repowise-seed-*")) == [unrelated]
+    assert (wt / ".repowise/wiki.db").is_file()
+
+
+def test_reclaim_keeps_previous_index_until_proven_disposable(tmp_path: Path) -> None:
+    from contextlib import ExitStack
+
+    from repowise.cli import worktree as w
+
+    target = tmp_path / ".repowise"
+    target.mkdir()
+    (target / "wiki.db").touch()
+    (target / "state.json").touch()
+    with ExitStack() as stack:
+        stage = w._stage_index(tmp_path, stack)
+        previous = stage.parent / "previous"
+        previous.mkdir()
+        (previous / "settings").touch()
+        w.reclaim_interrupted_seeds(tmp_path, disposable=lambda _: True)
+        assert previous.exists()  # The original writer still owns the swap.
+    w.reclaim_interrupted_seeds(tmp_path)
+    assert (previous / "settings").exists()
+    w.reclaim_interrupted_seeds(tmp_path, disposable=lambda p: not any(p.iterdir()))
+    assert (previous / "settings").exists()
+    (previous / "settings").unlink()
+    w.reclaim_interrupted_seeds(tmp_path, disposable=lambda p: not any(p.iterdir()))
+    assert not stage.parent.exists()
+
+
 def test_dry_run_seed_leaves_backups_and_seed_dirs(base_repo: Path, tmp_path: Path) -> None:
     import os
     import time

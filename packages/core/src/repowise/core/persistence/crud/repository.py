@@ -44,6 +44,21 @@ _T = TypeVar("_T")
 # ---------------------------------------------------------------------------
 
 
+def _owner(path: str) -> str:
+    """A pinned checkout supplies the bytes, its one original store owns the rows."""
+    source = os.getenv("PAM_REPOWISE_SOURCE")
+    if not source or source != path:
+        return path
+    owner = Path(os.environ["PAM_REPOWISE_PRIMARY_ONLY"])
+    store = owner / ".repowise"
+    view = Path(path) / ".repowise"
+    if (not owner.is_absolute() or owner.resolve(strict=True) != owner
+            or store.is_symlink() or not view.is_symlink()
+            or not store.samefile(view) or not (store / "wiki.db").is_file()):
+        raise ValueError("Fixed source lost its index owner")
+    return str(owner)
+
+
 async def upsert_repository(
     session: AsyncSession,
     *,
@@ -94,6 +109,8 @@ async def upsert_repository(
     rename moves the repo-level pages to the ids the new folder name builds
     (see :func:`rekey_repo_level_pages`, #5366).
     """
+    source_path = local_path
+    local_path = _owner(local_path)
     result = await session.execute(select(Repository).where(Repository.local_path == local_path))
     repo = result.scalar_one_or_none()
     relocated = False
@@ -103,7 +120,7 @@ async def upsert_repository(
         relocated = repo is not None
 
     stamping = repo is None or stamp_head or head_commit is not None
-    resolved_head = (head_commit or _read_head_commit(local_path)) if stamping else None
+    resolved_head = (head_commit or _read_head_commit(source_path)) if stamping else None
     if stamping and (url is None or not default_branch):
         # Off the event loop: the branch read runs git, and the server awaits this.
         git_url, git_branch = await asyncio.to_thread(_read_git_remote, local_path)
@@ -501,6 +518,7 @@ async def get_repository_by_path(session: AsyncSession, local_path: str) -> Repo
     A configured or shared store, a store with two or more rows, or a row from
     another repo is never adopted.
     """
+    local_path = _owner(local_path)
     result = await session.execute(select(Repository).where(Repository.local_path == local_path))
     repo = result.scalar_one_or_none()
     if repo is not None:
@@ -611,6 +629,7 @@ async def adopt_moved_repository_best_effort(root: Path) -> bool:
         resolve_db_url,
     )
 
+    root = Path(_owner(str(root)))
     if not has_db_store(root):
         return False
     engine = None

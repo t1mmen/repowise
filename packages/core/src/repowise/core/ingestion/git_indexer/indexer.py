@@ -1218,12 +1218,12 @@ class GitIndexer:
 
         *file_rows_sink*, when given, is extended with the matching
         ``git_commit_files`` rows from the same walk.
-        When *known_shas* is supplied, commits sharing *since_ts* whose shas
-        are not in *known_shas* are retained (#6150).
+        With no timestamp, *known_shas* covers the whole stored set. With a
+        timestamp it covers only commits at the boundary (#6150).
 
         The incremental counterpart to the ``commit_sink`` capture on
         ``index_repo``: walks the repo-wide commit index (one ``git log`` pass,
-        bounded to commits newer than the newest already-persisted one) and
+        bounded to the last missing commit) and
         turns the sunk commits into rows via :func:`build_commit_rows`. Empty in
         rename-tracking mode (no batched commit index — same limitation as the
         full index). Failure-isolated: returns ``[]`` on any error.

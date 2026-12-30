@@ -21,19 +21,18 @@ async def persist_incremental_commits(
 
     Foundation 1 only populated the per-commit table on the full orchestrator
     index; without this, the commits/change-risk surface goes stale between full
-    re-indexes. Bounds the walk to commits newer than the newest persisted
-    ``committed_at`` (one ``git log`` pass) and upserts (idempotent on sha).
+    re-indexes. Check identities in the bounded history window because
+    merges can introduce older commits after the latest stored timestamp.
     """
     from repowise.core.ingestion.git_indexer import GitIndexer
     from repowise.core.persistence.crud import (
         clear_attribution_if_disabled,
-        get_latest_commit_committed_at,
-        get_latest_commit_shas_at_timestamp,
         get_repository,
         update_repo_git_totals,
         upsert_git_commit_files_bulk,
         upsert_git_commits_bulk,
     )
+    from repowise.core.persistence.crud.history import list_commit_shas
     from repowise.core.persistence.crud.issue_links import load_tracker_fixes
     from repowise.core.repo_config import load_repo_config
 
@@ -51,24 +50,13 @@ async def persist_incremental_commits(
         record_episodes=True,
         tracker_fixes=tracker_fixes,
     )
-    newest = await get_latest_commit_committed_at(session, repo_id)
-    since_ts: int | None = None
-    known_shas: set[str] | None = None
-    if newest is not None:
-        # SQLite drops tzinfo, so a naive read must be interpreted as UTC (the
-        # column is stored tz-aware) rather than local time.
-        from datetime import UTC
-
-        dt = newest if newest.tzinfo is not None else newest.replace(tzinfo=UTC)
-        since_ts = int(dt.timestamp())
-        known_shas = await get_latest_commit_shas_at_timestamp(session, repo_id, newest)
+    known_shas = set(await list_commit_shas(session, repo_id))
     with timed(timings, "persist.commits.capture"):
         # One walk fills both, so they describe the same commit set.
         file_rows: list[dict] = []
         rows = await asyncio.to_thread(
             partial(
                 indexer.capture_new_commit_rows,
-                since_ts=since_ts,
                 file_rows_sink=file_rows,
                 known_shas=known_shas,
             )
