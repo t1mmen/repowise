@@ -94,6 +94,9 @@ def indexed_repo(tmp_path: Path, monkeypatch) -> Path:
     asyncio.run(_seed(repo))
     _state_at(repo, head)
     asyncio.run(_seed_vectors(repo))
+    # The macOS memory probe starts sysctl. Keep this offline CLI fixture
+    # deterministic without permitting any additional subprocesses.
+    monkeypatch.setattr("repowise.core.procutils._mac_available_memory", lambda: 6 * 1024**3)
     guard_real_calls(monkeypatch, allow_git=True)
     return repo
 
