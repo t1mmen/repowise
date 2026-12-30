@@ -89,6 +89,37 @@ async def test_fresh_and_cached_answers_share_one_external_contract(setup_mcp, m
 
 
 @pytest.mark.asyncio
+async def test_changed_citation_withdraws_direct_use_until_current(setup_mcp, monkeypatch):
+    import repowise.server.mcp_server._meta as meta_mod
+    import repowise.server.mcp_server.tool_answer.answer as answer_mod
+    from repowise.server.mcp_server import get_answer, tool_middleware
+
+    _patch_retrieval(monkeypatch, answer_mod)
+    provider = _Provider("Authentication is implemented in src/auth/service.py.")
+    monkeypatch.setattr(answer_mod, "_resolve_provider_for_answer", lambda _path: provider)
+    warning = "A cited file differs at HEAD."
+    freshness = {"index_behind": True, "stale_warning": warning}
+    monkeypatch.setattr(
+        meta_mod, "freshness_from_repo", lambda _repo, targets=None, root=None: freshness
+    )
+    call = tool_middleware(get_answer)
+
+    for _ in range(2):
+        reply = await call("where is authentication implemented")
+        assert reply["_meta"]["stale_warning"] == warning
+        assert reply["confidence"] == "low"
+        assert "do not re-read" not in reply["note"]
+        assert "verify" in reply["next_action_hint"].lower()
+    assert reply["_meta"]["cached"] is True
+
+    del freshness["stale_warning"]
+    current = await call("where is authentication implemented")
+    assert current["confidence"] == "high"
+    assert "stale_warning" not in current["_meta"]
+    assert provider.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_scoped_cache_identity_isolated_and_projected_the_same(setup_mcp, monkeypatch):
     import repowise.server.mcp_server.tool_answer.answer as answer_mod
     from repowise.server.mcp_server import get_answer, tool_middleware

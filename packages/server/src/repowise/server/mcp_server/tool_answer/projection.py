@@ -1237,6 +1237,13 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         if slimmed:
             await _refresh_file_sizes(payload, repo, ranked=ranked)
         _stamp_completeness(payload)
+        # Freshness applies to the files served on this call, even on a cache hit.
+        warning = payload.get("_meta", {}).get("stale_warning")
+        if warning and payload.get("confidence") == "high" and not payload.get("error"):
+            payload["confidence"] = "low"
+            payload["note"] = warning
+            payload["next_action_hint"] = "Verify the answer against the current checkout."
+            payload["_meta"].pop("complete", None)
         if dropped:
             payload.setdefault("_meta", {}).setdefault("ignored_arguments", []).append(dropped)
         # Named like scope and repo, so a call rebuilt from the recovery keeps its leg.
