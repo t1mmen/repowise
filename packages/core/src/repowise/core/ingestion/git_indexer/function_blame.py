@@ -332,6 +332,16 @@ def build_blame_index(
     if known is not None:
         return known
     ignore_revs_args = _blame_ignore_revs_args(repo, repo_path)
+    from repowise.core.update_progress import progress
+
+    checkpoint = progress(repo_path)
+    if checkpoint:
+        import hashlib
+
+        name = "blame-" + hashlib.sha256(file_path.encode()).hexdigest() + ".pkl"
+        saved = checkpoint.read(name)
+        if saved is not None:
+            return saved
     raw = _run_blame(repo, file_path, ignore_revs_args)
     if not raw:
         return BlameIndex()
@@ -346,6 +356,8 @@ def build_blame_index(
                 path=file_path,
                 boundary_commits=len(index.boundary_shas),
             )
+    if checkpoint and index.lines:
+        checkpoint.write(name, index)
     return index
 
 

@@ -142,6 +142,56 @@ async def _repo_db(tmp_path: Path, monkeypatch):
     return root, engine, sf
 
 
+async def test_interrupted_rebuild_keeps_seed_until_graph_is_built(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    from repowise.core.pipeline.incremental import graph
+
+    root, engine, _sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        await save_seed_edge_cache(root, _gb())
+        expected = await load_seed_edges(root)
+        assert expected is not None
+
+        def interrupted(*args, **kwargs):
+            assert kwargs["seed_edges"] is not None
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(graph, "build_repo_graph", interrupted)
+        with pytest.raises(asyncio.CancelledError):
+            await graph.rebuild_graph_and_git(root, [], {}, [], patch_graph=True)
+
+        retry = await load_seed_edges(root)
+        assert retry is not None
+        assert _seed_identity(retry) == _seed_identity(expected)
+
+        # A retry reaching metric replay must still retire the live seed
+        # before a database write can make it stale.
+        def built(*args, **kwargs):
+            assert kwargs["seed_edges"] is not None
+            builder = _gb()
+            builder.patch_plan = SimpleNamespace(eligible=True)
+            return [], {}, builder, None, 0
+
+        async def history(*args, **kwargs):
+            return {}
+
+        def before_replay(path, builder, *args):
+            assert builder.seed_snapshot_kept
+            assert not (path / ".repowise/graph_seed_edges.pkl").exists()
+            assert (path / ".repowise/graph_seed_edges.pkl.kept").is_file()
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(graph, "build_repo_graph", built)
+        monkeypatch.setattr(graph, "_index_git_metadata", history)
+        monkeypatch.setattr(graph, "_replay_graph_metrics", before_replay)
+        with pytest.raises(asyncio.CancelledError):
+            await graph.rebuild_graph_and_git(root, [], {}, [], patch_graph=True)
+        assert await load_seed_edges(root) is None
+    finally:
+        await engine.dispose()
+
+
 async def test_seed_cache_round_trips_the_full_graph_snapshot(tmp_path: Path, monkeypatch) -> None:
     root, engine, _sf = await _repo_db(tmp_path, monkeypatch)
     try:

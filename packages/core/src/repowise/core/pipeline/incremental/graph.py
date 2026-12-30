@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 from collections.abc import Collection
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +89,7 @@ def _parse_misses(
     timings: PhaseTimings | None,
     log: LogFn = _noop_log,
     macro_facts: Any = None,
+    checkpoint: Any = None,
 ) -> dict[int, Any]:
     """Parse the parse-cache misses and merge them over the cached hits by index.
 
@@ -104,7 +106,11 @@ def _parse_misses(
     merged: dict[int, Any] = dict(cached_hits)
     _report_unavailable_grammars(to_parse, log)
     with timed(timings, "rebuild.parse"):
-        results = parse_guarded(to_parse, macro_facts=macro_facts)
+        results = (
+            checkpoint.parse(to_parse, parse_guarded, macro_facts)
+            if checkpoint and to_parse
+            else parse_guarded(to_parse, macro_facts=macro_facts)
+        )
     for (idx, _item, content_hash), parsed in zip(to_parse, results, strict=True):
         if isinstance(parsed, tuple | BaseException):
             continue
@@ -749,8 +755,11 @@ def _read_and_parse_misses(
         parse_cache = None
     else:
         write_skipped_files_report(Path(repo_path), stats)
+    from repowise.core.update_progress import progress
+
     merged = _parse_misses(
-        cached_hits, to_parse, parse_cache, timings, log, macro_facts=macro_facts
+        cached_hits, to_parse, parse_cache, timings, log, macro_facts=macro_facts,
+        checkpoint=None if read_only else progress(Path(repo_path)),
     )
     # A multi-arm file that missed the cache (new bytes or new facts) re-picked its arm.
     facts_files = macro_facts.files if macro_facts is not None else frozenset()
@@ -910,6 +919,7 @@ def build_repo_graph(
     changed_paths: set[str] | None = None,
     patch_requested: bool = False,
     cache_resolutions: bool = False,
+    pending_caches: ExitStack | None = None,
     presence_changed: set[str] | None = None,
 ) -> tuple[list, dict[str, bytes], Any, Any, int]:
     """Traverse + parse the repo and build the graph (+ framework-aware edges).
@@ -1031,21 +1041,28 @@ pass reads the sources.
     # The update persists these files' symbols beside the diffed ones.
     graph_builder.macro_reparsed_paths = frozenset(macro_reparsed)
     skipped = len(file_infos) - len(fi_and_bytes) + unparsed
-    if not read_only and cache_resolutions:
-        from .resolution_cache import save_resolutions
 
-        save_resolutions(
-            Path(repo_path) / ".repowise",
-            parsed_files,
-            graph_builder.import_resolutions,
-            source_map,
-            config_inputs=current_inputs,
-            engine_reads=graph_builder.engine_reads,
-            build_reads=build_reads,
-        )
-    if parse_cache is not None:
-        with timed(timings, "rebuild.cache_save"):
-            parse_cache.save()
+    def save_caches() -> None:
+        if not read_only and cache_resolutions:
+            from .resolution_cache import save_resolutions
+
+            save_resolutions(
+                Path(repo_path) / ".repowise",
+                parsed_files,
+                graph_builder.import_resolutions,
+                source_map,
+                config_inputs=current_inputs,
+                engine_reads=graph_builder.engine_reads,
+                build_reads=build_reads,
+            )
+        if parse_cache is not None:
+            with timed(timings, "rebuild.cache_save"):
+                parse_cache.save()
+
+    if pending_caches is None:
+        save_caches()
+    else:
+        pending_caches.callback(save_caches)
 
     if skipped:
         log(f"[yellow]Skipped {skipped} file(s) that failed to parse.[/yellow]")
@@ -1236,14 +1253,10 @@ async def _load_update_seed(
     enabled: bool,
     timings: PhaseTimings | None,
     log: LogFn,
-) -> tuple[Any | None, Any | None, bool]:
-    """Load and invalidate the optional seed before any update write that uses it.
-
-    The last value says whether the loaded snapshot was set aside for the save
-    to put back (:func:`~.graph_seed.invalidate_seed_edge_cache`).
-    """
+) -> tuple[Any | None, Any | None]:
+    """Read the optional seed without invalidating it during graph construction."""
     if not enabled:
-        return None, None, False
+        return None, None
     from .graph_seed import (
         invalidate_seed_edge_cache,
         load_seed_edges,
@@ -1255,10 +1268,8 @@ async def _load_update_seed(
         previous_seed_edges = seed_edges or await load_seed_edges_for_reconciliation(repo_path)
     if seed_edges is None:
         log("[yellow]Full graph rebuild: no valid persisted edge snapshot[/yellow]")
-    # A valid snapshot is set aside, not deleted: if the graph comes out equal
-    # to it, the save puts it back instead of writing it again.
-    kept = invalidate_seed_edge_cache(repo_path, keep=seed_edges is not None)
-    return seed_edges, previous_seed_edges, kept
+        invalidate_seed_edge_cache(repo_path)
+    return seed_edges, previous_seed_edges
 
 
 async def _prime_graph_metrics(
@@ -1360,7 +1371,7 @@ async def rebuild_graph_and_git(
     if timings is not None:
         timings.start("rebuild")
 
-    seed_edges, previous_seed_edges, seed_kept = await _load_update_seed(
+    seed_edges, previous_seed_edges = await _load_update_seed(
         repo_path, enabled=patch_graph, timings=timings, log=log
     )
 
@@ -1370,35 +1381,57 @@ async def rebuild_graph_and_git(
     # graph rebuild on almost every commit.
     _excluded = _excluded_path_filter(exclude_patterns)
 
-    # Full re-ingest for graph (needed for cascade analysis)
-    parsed_files, source_map, graph_builder, repo_structure, file_count = build_repo_graph(
-        repo_path,
-        exclude_patterns,
-        collect_sources=True,
-        include_submodules=include_submodules,
-        include_nested_repos=include_nested_repos,
-        log=log,
-        timings=timings,
-        seed_edges=seed_edges,
-        patch_requested=patch_graph,
-        cache_resolutions=patch_graph,
-        changed_paths={
-            path
-            for fd in file_diffs
-            for path in (getattr(fd, "path", None), getattr(fd, "old_path", None))
-            if path and not _excluded(path)
-        },
-        # Only a plain in-place edit proves the file existed before and after.
-        presence_changed={
-            path
-            for fd in file_diffs
-            if getattr(fd, "status", None) != "modified"
-            or getattr(fd, "old_path", None) not in (None, getattr(fd, "path", None))
-            for path in (getattr(fd, "path", None), getattr(fd, "old_path", None))
-            if path and not _excluded(path)
-        },
-    )
-    graph_builder.seed_snapshot_kept = seed_kept
+    # A cancelled build must leave the previous graph, parses and resolved
+    # imports together. Only publish the new caches after the history read.
+    pending_caches = ExitStack() if seed_edges is not None else None
+
+    # A complete build is independent of the old store. A patch also depends
+    # on the exact seed and its caches, so retry it from the last valid seed.
+    from repowise.core.update_progress import progress
+
+    checkpoint = progress(Path(repo_path)) if patch_graph and seed_edges is None else None
+    built = None
+    if checkpoint:
+        options = (exclude_patterns, include_submodules, include_nested_repos)
+        stored = checkpoint.read("graph.pkl")
+        if stored and stored[0] == options:
+            built = stored[1]
+            log("Resumed completed graph for pinned source.")
+    if built is None:
+        built = build_repo_graph(
+            repo_path,
+            exclude_patterns,
+            collect_sources=True,
+            include_submodules=include_submodules,
+            include_nested_repos=include_nested_repos,
+            log=log,
+            timings=timings,
+            seed_edges=seed_edges,
+            patch_requested=patch_graph,
+            cache_resolutions=patch_graph,
+            pending_caches=pending_caches,
+            changed_paths={
+                path
+                for fd in file_diffs
+                for path in (getattr(fd, "path", None), getattr(fd, "old_path", None))
+                if path and not _excluded(path)
+            },
+            # Only a plain in-place edit proves the file existed before and after.
+            presence_changed={
+                path
+                for fd in file_diffs
+                if getattr(fd, "status", None) != "modified"
+                or getattr(fd, "old_path", None) not in (None, getattr(fd, "path", None))
+                for path in (getattr(fd, "path", None), getattr(fd, "old_path", None))
+                if path and not _excluded(path)
+            },
+        )
+        if (
+            checkpoint and not built[2].resolve_failures and len(built[0]) == built[4]
+            and checkpoint.write("graph.pkl", (options, built))
+        ):
+            log("Saved completed graph for pinned source.")
+    parsed_files, source_map, graph_builder, repo_structure, file_count = built
     if previous_seed_edges is not None:
         graph_builder.previous_seed_edges = previous_seed_edges
         if not getattr(getattr(graph_builder, "patch_plan", None), "eligible", False):
@@ -1426,6 +1459,17 @@ async def rebuild_graph_and_git(
         log=log,
         timings=timings,
     )
+
+    # Interrupted parsing and history reads can retry against the unchanged
+    # store. Set the seed aside before metric replay and any graph writes.
+    from .graph_seed import invalidate_seed_edge_cache
+
+    graph_builder.seed_snapshot_kept = seed_edges is not None and invalidate_seed_edge_cache(
+        repo_path, keep=True
+    )
+
+    if pending_caches is not None:
+        pending_caches.close()
 
     # Global metrics must reflect the patched graph; the persistence upsert gate
     # avoids rewriting unchanged rows, but the metric values must still be fresh.

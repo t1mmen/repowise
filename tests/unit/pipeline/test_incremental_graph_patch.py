@@ -2636,3 +2636,50 @@ def test_calls_on_a_library_value_follow_an_edit_where_it_is_made(
     stored.update(patched.external_call_sites)
     assert stored == _full(tree, tmp_path / "full").external_call_sites
     assert {s.module for s in stored.get(file, ())} == types
+
+
+async def test_history_interruption_preserves_the_incremental_base(indexed, tmp_path, monkeypatch):
+    """A retry needs the old imports and parses as well as the last good graph."""
+    import asyncio
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from repowise.core.pipeline.incremental import graph, graph_seed
+    from repowise.core.pipeline.incremental.resolution_cache import load_cache
+
+    tree, seed = indexed
+    index = tree / ".repowise"
+    marker = index / "graph_seed_edges.pkl"
+    marker.write_bytes(b"snapshot")
+    (tree / _SERVICE).write_text(
+        _FILES[_SERVICE].replace("return Util.id() + name();", "return Util.id() + Util.twice(1) + name();")
+    )
+
+    async def load(path):
+        return deepcopy(seed) if marker.is_file() else None
+
+    async def cancel(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(graph_seed, "load_seed_edges", load)
+    monkeypatch.setattr(graph, "_index_git_metadata", cancel)
+    diffs = [SimpleNamespace(path=_SERVICE, status="modified")]
+    with pytest.raises(asyncio.CancelledError):
+        await graph.rebuild_graph_and_git(tree, diffs, {}, [], patch_graph=True)
+    assert marker.is_file()
+    assert load_cache(index).resolutions
+
+    async def history(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(graph, "_index_git_metadata", history)
+    monkeypatch.setattr(graph, "_prime_graph_metrics", history)
+    monkeypatch.setattr("repowise.core.pipeline.held_routes.hold_routes_of_update", history)
+    _, _, retry, *_ = await graph.rebuild_graph_and_git(tree, diffs, {}, [], patch_graph=True)
+    assert retry.patch_plan.eligible, retry.patch_plan.reason
+    assert retry.patch_plan.scope == (_SERVICE,)
+    assert not marker.exists()
+    resolutions = load_cache(index).resolutions
+    assert resolutions is not None
+    assert resolutions[_SERVICE][0] == retry._parsed_files[_SERVICE].content_hash
+    _assert_equals_full(tree, retry, tmp_path)
