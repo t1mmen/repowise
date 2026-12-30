@@ -196,3 +196,41 @@ async def test_a_failing_per_client_text_falls_back_to_the_boot_text(tmp_path, m
     monkeypatch.setattr(_server, "_select_surface", broken(_server._select_surface))
     _, boot, sent = await _session(tmp_path, monkeypatch, "cursor-vscode", None)
     assert sent == boot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", ["claude-code", "codex-mcp-client"])
+async def test_search_only_has_no_answer_routing(tmp_path, monkeypatch, client):
+    listed, boot, sent = await _session(tmp_path, monkeypatch, client, "search_codebase")
+    assert listed == {"search_codebase"}
+    for text in (boot, sent):
+        assert "repowise first" not in text
+        assert "get_answer" not in text
+        assert "every match" not in text
+
+
+def test_search_only_preserves_evidence_without_generated_advice(monkeypatch):
+    from repowise.server.mcp_server import _tool_selection
+    from repowise.server.mcp_server.tool_search.serve import _refresh_served_targets_final
+
+    monkeypatch.setattr(_tool_selection, "_selected_surface", (False, frozenset({"search_codebase"})))
+    row = {"path": "a.py", "start_line": 10, "title": "summary", "snippet": "guess"}
+    line = {"path": "a.py", "line": 12, "text": "def example():"}
+    result = {
+        "_meta": {"stale_warning": "changed", "newer_release": "pip install"},
+        "results": [row],
+        "lines": [line],
+        "complete": False,
+        "hint": "call get_answer",
+    }
+    _refresh_served_targets_final(result)
+    assert result == {
+        "_meta": {"stale_warning": "changed"},
+        "results": [{"path": "a.py"}],
+        "lines": [line],
+        "complete": False,
+    }
+    current = {"results": [{"path": "a.py", "start_line": 12}], "complete": True}
+    _refresh_served_targets_final(current)
+    assert current["results"][0]["start_line"] == 12
+    assert "complete" not in current

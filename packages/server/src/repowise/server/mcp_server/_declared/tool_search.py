@@ -33,13 +33,8 @@ async def search_codebase(
 ) -> dict:
     """Find code by concept, symbol, or path: hybrid codebase search.
 
-    For a how/where/why question call get_answer. Use this to enumerate
-    matches, resolve an identifier to a symbol_id, or find files for
-    get_context. Identifier, literal, `a|b|c` or regex queries return
-    `lines` (path, line, kind, text; definitions first, one group per
-    alternative; `in` names the enclosing symbol until it changes) read
-    from live files; when `complete` is true they are every match, so no
-    grep is needed. `candidates` lists distinct files to Read, best first.
+    Locate candidate files and symbols. Literal matches in `lines` come
+    from source when a checkout is available. Indexed locations can lag.
 
     Args:
         query: Identifier, `a|b` alternation, regex, path, or natural language.

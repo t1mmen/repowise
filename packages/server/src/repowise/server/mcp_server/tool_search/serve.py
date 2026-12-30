@@ -336,6 +336,25 @@ def _refresh_served_targets(response: dict, _collector: OmissionCollector | None
 def _refresh_served_targets_final(response: dict) -> None:
     """Same claim, re-derived after the final size guard may have cut again."""
     _refresh_served_targets(response, None)
+    from repowise.server.mcp_server import _tool_selection
+
+    selection = _tool_selection._selected_surface
+    if selection is None or selection[1] != {"search_codebase"}:
+        return
+    # Generated wiki prose can rank a file without becoming evidence for the caller.
+    meta = response.get("_meta") or {}
+    for key in ("newer_release", "complete"):
+        meta.pop(key, None)
+    for key in ("hint", "grep_hint"):
+        response.pop(key, None)
+    if response.get("complete") is True:
+        response.pop("complete")
+    for hit in response.get("results") or []:
+        for key in ("snippet", "summary", "title", "heading_trail", "confidence"):
+            hit.pop(key, None)
+        if meta.get("stale_warning") or response.get("repos_stale") or hit.get("stale"):
+            for key in ("start_line", "end_line", "matched_lines", "signature", "body"):
+                hit.pop(key, None)
 
 
 register_post_shed("search_codebase", _refresh_served_targets)

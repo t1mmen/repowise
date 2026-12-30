@@ -1011,6 +1011,11 @@ def _select_surface(
     member_roots = _member_roots_outside_cwd(repo_path) if workspace else ()
 
     def text(served: Iterable[str], *, brief: bool = False) -> str:
+        if enabled == {"search_codebase"}:
+            if indexed is False:
+                return "No RepoWise index is available here."
+            location = f" Paths are relative to {root}." if root else ""
+            return "Optional search for candidate source locations." + location
         return server_instructions(
             served,
             repo_line=repo_line,
@@ -1432,7 +1437,7 @@ def run_mcp(
 
     ``tools`` overrides which tools are advertised (see
     :func:`repowise.server.mcp_server._tool_selection.apply_tool_selection`);
-    when omitted, the ``mcp.tools`` config block is honoured.
+    PAM defaults stdio to search only. Network transports retain the repository profile.
 
     Returns one of the outcomes in :mod:`._transport`. A client closing a
     transport it owns is one of them and returns normally: it is how a stdio
@@ -1456,6 +1461,8 @@ def run_mcp(
         # Selection imports and attaches only the tools it can enable. A stdio
         # client may not wait for a slow start, so there the code that answers
         # the default tools loads once the client is initialized.
+        if transport == "stdio" and tools is None:
+            tools = "search_codebase"
         _select_surface(repo_path, tools, defer=transport not in ("sse", "streamable-http"))
     except BaseExceptionGroup as group:
         _raise_group_leaf(group, transport)

@@ -137,7 +137,7 @@ def _print_network_startup(
         "or -name (e.g. 'core,+get_health'); +name or -name alone adjusts the "
         "client's default (e.g. '+get_dependency_path,-get_dead_code'); plain "
         "names are the exact list. Overrides the mcp.tools config block. "
-        "Unset: Claude Code gets 'standard', other clients 'core'."
+        "Standard I/O defaults to search_codebase."
     ),
 )
 @click.option(
@@ -168,18 +168,9 @@ def mcp_command(
 ) -> None:
     """Start the MCP server for editor integration.
 
-    Exposes a curated set of tools for querying the repowise wiki via the MCP
-    protocol: ten by default in single-repo mode, plus one more by default
-    in workspace mode. Seven more are opt-in via ``--tools`` or the
-    ``mcp.tools`` config block. Clients other than Claude Code, which load
-    every tool schema up front, are listed the five core tools unless a
-    profile is chosen. Supports stdio
-    (for Claude Code, Codex, Cursor), streamable HTTP, and the deprecated
-    SSE transport.
-
-    Loads ``<repo>/.repowise/.env`` into the environment before starting so
-    that MCP tools (e.g. ``get_answer``) can resolve the configured LLM
-    provider and API keys.
+    Standard I/O defaults to optional source search in the PAM build.
+    Network transports use the repository profile. An explicit tool list
+    selects the tools for this server.
 
     Examples:
 
