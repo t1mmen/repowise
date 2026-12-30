@@ -34,6 +34,7 @@ from repowise.server.mcp_server._query_shape import (
 )
 from repowise.server.mcp_server._query_terms import content_terms
 from repowise.server.mcp_server._search_scope import scope_phrase, search_scope, searched
+from repowise.server.mcp_server._tool_selection import tool_listed
 from repowise.server.mcp_server.tool_search_symbols import (
     _MAX_CANDIDATES,
     ALTERNATIVE,
@@ -341,8 +342,11 @@ def _directory_action(plan: _SearchPlan, pools: _Pools) -> str | None:
 
 def _add_directory_hit(response: dict, folder: str, limit: int) -> None:
     """Lead ``results`` with the directory the query names, and say how to list it."""
-    row = {"type": "directory", "path": folder, "next": "get_context"}
+    row = {"type": "directory", "path": folder}
     response["results"] = [row, *response.get("results", [])][:limit]
+    if not tool_listed("get_context"):
+        return
+    row["next"] = "get_context"
     action = f'get_context(targets=["{folder}"], include=["files"]): its files and their tests'
     response["next_actions"] = [action, *response.get("next_actions", [])]
 

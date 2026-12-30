@@ -235,3 +235,26 @@ def test_get_why_names_no_tool_the_session_lacks(listing: Any) -> None:
 
     listing(frozenset({"get_why"}))
     assert redirect_for("is it safe to change the parser?")["try_instead"] == []
+
+
+@pytest.mark.parametrize("extra", [None, "get_symbol", "get_context"])
+def test_search_hints_use_the_callers_listing(listing, tmp_path, extra):
+    from repowise.server.mcp_server._budget.collector import OmissionCollector
+    from repowise.server.mcp_server.tool_search.structured import _add_directory_hit
+
+    listing(frozenset({"search_codebase", "get_risk", extra} - {None}))
+    response = {"next_actions": ["keep this action"]}
+    _add_directory_hit(response, "src", 5)
+    row = response["results"][0]
+    assert row["path"] == "src"
+    assert (row.get("next") == "get_context") == (extra == "get_context")
+    assert ("get_context" in response["next_actions"][0]) == (extra == "get_context")
+    assert response["next_actions"][-1] == "keep this action"
+
+    collector = OmissionCollector("search_codebase", repo_root=tmp_path)
+    collector.add("lines", ["more source"])
+    collector.attach(response)
+    omitted = response["_meta"]["omitted"]
+    assert omitted["refs"] and omitted["tokens"] > 0
+    assert "repowise expand" in omitted["restore"]
+    assert ("get_symbol" in omitted["restore"]) == (extra == "get_symbol")

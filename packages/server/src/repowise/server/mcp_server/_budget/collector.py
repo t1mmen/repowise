@@ -21,14 +21,12 @@ from repowise.core.distill.budget import estimate_tokens
 from repowise.core.distill.markers import render_marker
 from repowise.core.distill.store import OmissionStore, default_store_path
 from repowise.server.mcp_server._references import omission_reference
+from repowise.server.mcp_server._tool_selection import tool_listed
 
 logger = logging.getLogger(__name__)
 
-#: Repeated verbatim in every ``_meta.omitted`` block, so it is billed on every
-#: response that omits anything. Both recovery routes survive; the prose around
-#: them does not. The ``get_symbol`` route leads: a client reading this has the
-#: MCP tools, and may have no shell for the CLI route.
-_RESTORE_HINT = 'get_symbol("repowise#<ref>", query=...), or `repowise expand <ref>`'
+_CLI_RESTORE = "`repowise expand <ref>`"
+_RESTORE_HINT = f'get_symbol("repowise#<ref>", query=...), or {_CLI_RESTORE}'
 
 _DOC_SECTION_RULE = "==== {label} ===="
 def render_chunk(label: str, value: Any) -> str:
@@ -199,7 +197,7 @@ class OmissionCollector:
                         if (normalized := omission_reference(value)) is not None
                     ],
                     "tokens": existing_tokens + self._omitted_tokens,
-                    "restore": _RESTORE_HINT,
+                    "restore": _RESTORE_HINT if tool_listed("get_symbol") else _CLI_RESTORE,
                 }
         except Exception:  # pragma: no cover - defensive
             logger.warning("omission collector attach failed", exc_info=True)
