@@ -7,7 +7,7 @@ routing core log output through the CLI ``console``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from repowise.cli.helpers import console, run_async
@@ -226,6 +226,8 @@ def _rebuild_graph_and_git(
     git_summary_sink: list[Any] | None = None,
     timings: PhaseTimings | None = None,
     fresh_communities: bool = False,
+    *,
+    allow_macro_cache: Callable[[set[str]], bool] | None = None,
 ) -> tuple[list, dict[str, bytes], Any, Any, int, dict[str, dict]]:
     """Re-traverse + parse the repo, rebuild the graph (+ framework edges), and
     re-index git metadata for the changed files.
@@ -271,6 +273,7 @@ def _rebuild_graph_and_git(
             # Re-resolve only the changed files when that is
             # provably equivalent to a rebuild (see pipeline.incremental.surface).
             patch_graph=incremental_graph_enabled(),
+            allow_macro_cache=allow_macro_cache,
             fresh_communities=fresh_communities,
         )
     )

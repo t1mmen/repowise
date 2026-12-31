@@ -344,13 +344,22 @@ def test_a_page_the_run_only_marks_stale_is_stale_after_a_stop(repo, monkeypatch
     assert lagging > {"file_page:a.py", "file_page:b.py"}, stopped
 
 
-def test_interrupted_index_only_rechecks_a_reverted_change(repo, monkeypatch) -> None:
+@pytest.mark.parametrize("deferred", [False, True])
+def test_interrupted_index_only_rechecks_a_reverted_change(repo, monkeypatch, deferred) -> None:
     from repowise.core.pipeline.incremental import persist_index
+    from repowise.core.pipeline.index_ahead import read_index_ahead
 
     root, first = repo
+    args = ["update", str(root), "--index-only", "--defer-docs", "--no-workspace"]
+    if deferred:
+        monkeypatch.setenv("REPOWISE_DEFER_ANALYSIS", "1")
+        (root / "b.py").write_text("def beta(): return 42\n", encoding="utf-8")
+        first = _commit(root, "settle beta while deferring its documentation")
+        done = CliRunner().invoke(cli, args)
+        release_update_lock(root)
+        assert done.exit_code == 0, done.output
     _add_function(root)
     _commit(root, "add gamma")
-    args = ["update", str(root), "--index-only", "--defer-docs", "--no-workspace"]
 
     async def interrupt_after_commit(ctx):
         raise KeyboardInterrupt
@@ -361,13 +370,26 @@ def test_interrupted_index_only_rechecks_a_reverted_change(repo, monkeypatch) ->
         release_update_lock(root)
     assert stopped.exit_code != 0
     assert _symbols(root) == {"alpha", "beta", "gamma"}
-    assert _state(root)["last_sync_commit"] == first
+    state = _state(root)
+    assert state["last_sync_commit"] == first
+    if deferred:
+        # The interrupted write could have changed a.py, but b.py only owes docs.
+        assert read_index_ahead(state, docs=False).paths == ["a.py"]
+        assert read_index_ahead(state, docs=True).paths == ["a.py", "b.py"]
 
     _git(root, "checkout", "-q", "--detach", first)
+    if deferred:
+        (root / "b.py").write_text("def later(): return 43\n", encoding="utf-8")
+        _commit(root, "edit previously settled file while the change to a.py is undone")
     retry = CliRunner().invoke(cli, args)
     release_update_lock(root)
     assert retry.exit_code == 0, retry.output
-    assert _symbols(root) == {"alpha", "beta"}
+    assert _symbols(root) == {"alpha", "later" if deferred else "beta"}
+    if deferred:
+        assert read_index_ahead(_state(root), docs=False) is None
+        assert "b.py" in read_index_ahead(_state(root), docs=True).paths
+        _finished_update(root)
+        assert "index_ahead" not in _state(root)
 
 
 def test_an_index_only_update_leaves_the_pages_to_the_next_docs_run(repo, monkeypatch) -> None:
@@ -551,6 +573,21 @@ def test_two_stopped_runs_keep_the_files_and_settings_of_both() -> None:
     assert ahead.paths == ["c.py", "new.py", "old.py"]
     # Neither x nor y may read as what the index holds.
     assert ahead.config == {"traversal": ""}
+
+
+def test_code_retry_carries_both_stops_but_not_settled_documentation() -> None:
+    from repowise.core.ingestion.change_detector import FileDiff
+    from repowise.core.pipeline.index_ahead import read_index_ahead, record_index_ahead
+
+    config = {"traversal": "x"}
+    state = {"index_ahead": {"paths": ["settled.py"], "config": config, "settled": True}}
+    record_index_ahead(state, [FileDiff("new.py", "renamed", "old.py", None, None, None)], config)
+    record_index_ahead(state, [FileDiff("c.py", "modified", None, None, None, None)], config)
+
+    assert read_index_ahead(state, docs=False).paths == ["c.py", "new.py", "old.py"]
+    # Old writers have only one list. A retry must still cover their entire record.
+    state["index_ahead"].pop("pending_paths")
+    assert read_index_ahead(state, docs=False).paths == ["c.py", "new.py", "old.py", "settled.py"]
 
 
 def test_a_page_whose_generation_failed_stays_stale(repo, monkeypatch) -> None:
@@ -766,3 +803,48 @@ def test_update_sees_checkout_change_during_init(tmp_path, monkeypatch, mode):
     assert _state(root)["last_sync_commit"] == after
     assert "replacement" in _symbols(root)
     assert "beta" not in _symbols(root)
+
+
+@pytest.mark.parametrize("damage", [None, "x", [1], ["other.py"]])
+def test_a_bad_subset_cannot_drop_a_reverted_write_on_another_stop(damage) -> None:
+    from repowise.core.pipeline.index_ahead import read_index_ahead, record_index_ahead
+
+    config = {"traversal": "x"}
+    state = {"index_ahead": {"paths": ["a.py"], "config": config, "pending_paths": damage}}
+    record_index_ahead(state, [], config)
+    assert read_index_ahead(state, docs=False).paths == ["a.py"]
+
+
+@pytest.mark.parametrize("stop_at", ["_plan_pages", "_persist_index_only_update", "dry_run"])
+def test_retry_after_cache_save_rewrites_the_unchanged_macro_header(tmp_path, monkeypatch, stop_at):
+    from tests.unit.pipeline.test_macro_arm_consistency import _BUILD_ARM, _FIRST_ARM, _tree
+
+    root = _tree(tmp_path / "cpp", ["-DNDEBUG"])
+    _git(root, "init", "-q")
+    _commit(root, "first arm selection")
+    monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
+    _init(root)
+
+    def arm():
+        return _rows(root, "SELECT start_line FROM wiki_symbols WHERE name='CHK_VERIFY'")
+
+    assert arm() == [(_BUILD_ARM,)]
+    (root / "config.h").write_text("#pragma once\n#define CHK_ENABLE\n", encoding="utf-8")
+    _commit(root, "change the macro selected in check.h")
+    args = ["update", str(root), "--index-only", "--defer-docs", "--no-workspace"]
+    if stop_at == "dry_run":
+        preview = _update(root, "--dry-run", "--provider", "mock")
+        assert preview.exit_code == 0, preview.output
+        assert "index_ahead" not in _state(root)
+    else:
+        with monkeypatch.context() as patch:
+            patch.setattr(command, stop_at, lambda *a, **kw: _stop())
+            stopped = CliRunner().invoke(cli, args)
+            release_update_lock(root)
+        assert stopped.exit_code != 0
+        assert "check.h" in _state(root)["index_ahead"]["paths"]
+    assert arm() == [(_BUILD_ARM,)]
+    retry = CliRunner().invoke(cli, args)
+    release_update_lock(root)
+    assert retry.exit_code == 0, retry.output
+    assert arm() == [(_FIRST_ARM,)]

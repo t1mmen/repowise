@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import gc
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -919,6 +919,7 @@ def build_repo_graph(
     changed_paths: set[str] | None = None,
     patch_requested: bool = False,
     cache_resolutions: bool = False,
+    allow_macro_cache: Callable[[set[str]], bool] | None = None,
     pending_caches: ExitStack | None = None,
     presence_changed: set[str] | None = None,
 ) -> tuple[list, dict[str, bytes], Any, Any, int]:
@@ -1056,6 +1057,10 @@ pass reads the sources.
                 build_reads=build_reads,
             )
         if parse_cache is not None:
+            # After publication a retry can hit this parse and lose the only
+            # evidence that an unchanged file selected a different macro arm.
+            if macro_reparsed and allow_macro_cache and not allow_macro_cache(macro_reparsed):
+                return
             with timed(timings, "rebuild.cache_save"):
                 parse_cache.save()
 
@@ -1329,6 +1334,7 @@ async def rebuild_graph_and_git(
     log: LogFn | None = None,
     timings: PhaseTimings | None = None,
     patch_graph: bool = False,
+    allow_macro_cache: Callable[[set[str]], bool] | None = None,
     fresh_communities: bool = False,
 ) -> tuple[list, dict[str, bytes], Any, Any, int, dict[str, dict]]:
     """Re-traverse + parse the repo, rebuild the graph (+ framework edges), and
@@ -1409,6 +1415,7 @@ async def rebuild_graph_and_git(
             seed_edges=seed_edges,
             patch_requested=patch_graph,
             cache_resolutions=patch_graph,
+            allow_macro_cache=allow_macro_cache,
             pending_caches=pending_caches,
             changed_paths={
                 path

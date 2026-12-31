@@ -52,17 +52,36 @@ def read_index_ahead(state: dict[str, Any], *, docs: bool) -> IndexAhead | None:
         return _UNREADABLE
     if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
         return _UNREADABLE
+    # A missing or damaged subset still leaves a usable conservative record.
+    pending = record.get("pending_paths")
+    if (
+        not docs
+        and isinstance(pending, list)
+        and all(isinstance(p, str) for p in pending)
+        and set(pending).issubset(paths)
+    ):
+        paths = pending
     return IndexAhead(list(paths), dict(config))
 
 
 def record_index_ahead(
-    state: dict[str, Any], file_diffs: Iterable[Any], config: dict[str, str]
+    state: dict[str, Any],
+    file_diffs: Iterable[Any],
+    config: dict[str, str],
+    *,
+    written_paths: Iterable[str] = (),
 ) -> None:
     """Name what the index is about to be written from, on top of an earlier record."""
     earlier = read_index_ahead(state, docs=True)
+    pending = read_index_ahead(state, docs=False)
     paths = {path for diff in file_diffs for path in (diff.path, diff.old_path) if path}
+    paths.update(written_paths)
+    # Keep the union for docs and older readers. After a stop only writes
+    # since the last settled index can have left code ahead of its marker.
+    all_paths = paths.union(earlier.paths if earlier else ())
+    uncommitted = paths.union(pending.paths if pending else ())
     state[_KEY] = {
-        "paths": sorted(paths.union(earlier.paths if earlier else ())),
+        "paths": sorted(all_paths),
         # Two stopped runs with different settings: the empty hash always reads as changed.
         "config": {
             area: value if earlier is None or earlier.config.get(area) == value else ""
@@ -70,6 +89,8 @@ def record_index_ahead(
             if area not in _PAGE_AREAS
         },
     }
+    if uncommitted != all_paths:
+        state[_KEY]["pending_paths"] = sorted(uncommitted)
 
 
 def settle_index_ahead(state: dict[str, Any]) -> None:
@@ -77,6 +98,7 @@ def settle_index_ahead(state: dict[str, Any]) -> None:
     if _KEY in state:
         record = state[_KEY] if isinstance(state[_KEY], dict) else {}
         state[_KEY] = {**record, "settled": True}
+        state[_KEY].pop("pending_paths", None)
 
 
 def clear_index_ahead(state: dict[str, Any]) -> None:

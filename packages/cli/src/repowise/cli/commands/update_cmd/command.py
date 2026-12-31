@@ -1941,6 +1941,12 @@ def _rebuild_index(run: UpdateRun) -> None:
 
     _stage(run, "rebuild_graph")
 
+    def allow_macro_cache(paths: set[str]) -> bool:
+        if run.dry_run:
+            return False
+        _mark_index_write(run, sorted(paths), docs=not run.index_only)
+        return True
+
     # Idle files' decay-only rows go to git_decay_map, outside git_meta_map, so
     # partial health's repo-wide aggregates are unaffected.
     run.working_tree_only = _working_tree_only(run)
@@ -1972,6 +1978,7 @@ def _rebuild_index(run: UpdateRun) -> None:
         retry_prune=PRUNE_REFUSED_AT in run.state,
         git_summary_sink=run.full_git_summaries,
         timings=run.timings,
+        allow_macro_cache=allow_macro_cache,
         # The update that re-scores every file detects communities afresh too.
         fresh_communities=_full_rescore_this_run(run),
     )
@@ -2540,13 +2547,15 @@ def _render_template_page_set(
     return pages
 
 
-def _mark_index_write(run: UpdateRun, *, docs: bool) -> None:
+def _mark_index_write(run: UpdateRun, changed_paths: list[str], *, docs: bool) -> None:
     """An interruption after commit can leave rows even a Git revert cannot reveal."""
     stored = load_state(run.repo_path)
     # Deferred analysis needs the same paths as deferred pages, even across
     # a commit which reverses the change before the next full run.
     for state in (stored, run.state) if docs or _defer_analysis(run) else (stored,):
-        record_index_ahead(state, run.file_diffs, run.config.curr_dependency_fps)
+        record_index_ahead(
+            state, run.file_diffs, run.config.curr_dependency_fps, written_paths=changed_paths
+        )
     save_state(run.repo_path, stored)
 
 
@@ -2554,11 +2563,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     config = run.config
     assert config is not None
     template_wiki = pages.docs_mode == "deterministic"
-    persisted_changed_paths = (
-        [pf.file_info.path for pf in run.parsed_files]
-        if config.traversal_changed
-        else persisted_paths(run.file_diffs, run.graph_builder)
-    )
+    persisted_changed_paths = _covered_paths(run)
     config_vector_store = _config_vector_store(run, pages)
     # Render-time embedding is off on a config run, so any count is the re-embed's.
     config_embed_failed = config.generation_changed and _store_left_behind(
@@ -2566,7 +2571,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     )
     if template_wiki and pages.renderer_render_ok:
         record_wiki_rebuilt(run)
-    _mark_index_write(run, docs=False)
+    _mark_index_write(run, persisted_changed_paths, docs=False)
     _persist_index_only_update(
         run.repo_path,
         run.graph_builder,
@@ -2822,7 +2827,7 @@ def _save_index(run: UpdateRun) -> IndexSave:
         timings=run.timings,
     )
     _stage(run, "persist")
-    _mark_index_write(run, docs=True)
+    _mark_index_write(run, write.changed_paths, docs=True)
     with _errors_reported(run):
         run_async(save_index(write))
     _rescore_after_persist(run, write.failed_steps)
