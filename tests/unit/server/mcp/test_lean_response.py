@@ -250,7 +250,26 @@ async def test_search_names_the_revision_even_when_the_index_is_current(head: st
     async def search_codebase(query: str) -> dict[str, Any]:
         return {"results": [], "_meta": {"live_head": head, "indexed_commit": "abc1234", "index_age_days": 0}}
 
-    meta = (await tool_middleware(search_codebase)("person_listing_rows"))["_meta"]
+    response = await tool_middleware(search_codebase)("person_listing_rows")
+    if head in (None, "abc1234"):
+        assert "revision_warning" not in response
+    meta = response["_meta"]
     assert meta["indexed_commit"] == "abc1234"
     assert meta.get("live_head") == head
     assert "index_age_days" not in meta
+
+
+@pytest.mark.parametrize("name", ["total", None])
+async def test_first_search_preview_exposes_a_different_revision_on_hit_and_miss(name) -> None:
+    import json
+
+    async def search_codebase(query: str) -> dict[str, Any]:
+        return {
+            "results": [{"name": name, "source": "x" * 500}] if name else [],
+            "_meta": {"indexed_commit": "abc1234", "live_head": "def5678"},
+        }
+
+    response = await tool_middleware(search_codebase)("total")
+    preview = json.dumps(response)[:120]
+    assert "abc1234" in preview and "def5678" in preview and "live source" in preview
+    assert bool(response["results"]) == bool(name)

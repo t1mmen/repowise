@@ -981,6 +981,14 @@ def lean_response(result: Any, *, tool: str = "") -> Any:
         _lean_meta(meta, tool)
     collapse_omission(result)
     _prune(result, top=True)
+    # A caller may read just the first hit, before the metadata or even the live lines.
+    if tool == "search_codebase" and isinstance(meta, dict):
+        indexed, head = meta.get("indexed_commit"), meta.get("live_head")
+        if indexed and head and indexed != head:
+            return {
+                "revision_warning": f"Index {indexed} differs from HEAD {head}. Check live source.",
+                **result,
+            }
     return result
 
 
