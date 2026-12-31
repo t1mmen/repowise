@@ -242,3 +242,15 @@ async def test_debug_meta_keeps_the_orientation_calls_false_flag(
     meta = (await tool_middleware(get_overview)())["_meta"]
 
     assert meta["embedder_degraded"] is False
+
+
+@pytest.mark.parametrize("head", ["abc1234", "def5678", None])
+async def test_search_names_the_revision_even_when_the_index_is_current(head: str | None) -> None:
+    # A reviewer may be looking at origin/main in a checkout that is current on another commit.
+    async def search_codebase(query: str) -> dict[str, Any]:
+        return {"results": [], "_meta": {"live_head": head, "indexed_commit": "abc1234", "index_age_days": 0}}
+
+    meta = (await tool_middleware(search_codebase)("person_listing_rows"))["_meta"]
+    assert meta["indexed_commit"] == "abc1234"
+    assert meta.get("live_head") == head
+    assert "index_age_days" not in meta

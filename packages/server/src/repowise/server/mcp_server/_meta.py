@@ -944,8 +944,6 @@ def finalize_trust_envelope(result: Any, *, evidence_kind: str | None = None) ->
 #: Freshness detail behind ``stale_warning``; the hashes and age are debug data.
 _DEBUG_FRESHNESS_KEYS = (
     "index_age_days",
-    "indexed_commit",
-    "live_head",
     "index_behind",
     "checkout_borrowed",
     "working_tree_dirty",
@@ -962,7 +960,7 @@ _STATUS_FLAGS = ("degraded", "truncated", "capped", "partial")
 _CAP_COUNTERS = ("_emitted", "_reduced_reason", "_omitted", "_truncated")
 
 
-def lean_response(result: Any) -> Any:
+def lean_response(result: Any, *, tool: str = "") -> Any:
     """The delivered shape of a tool result: only fields an agent can act on.
 
     The one owner of the wire vocabulary, run outermost on MCP responses;
@@ -971,7 +969,7 @@ def lean_response(result: Any) -> Any:
     * No ``None`` or empty string; no empty container below the top level
       unless a ``<key>_basis`` sibling explains it; no ``false`` status flag.
     * Truncation is ``_meta.omitted`` plus ``<x>_total`` on a list actually cut.
-    * Freshness is ``stale_warning`` alone.
+    * Search keeps the checkout and index revisions for comparison with a review target.
     * Degradation is one ``_meta.degraded`` list of reasons.
     """
     if not isinstance(result, dict):
@@ -980,7 +978,7 @@ def lean_response(result: Any) -> Any:
     if isinstance(meta, dict):
         if result.get("degraded") and meta.get("degraded") == result["degraded"]:
             del meta["degraded"]  # Already said at the top level.
-        _lean_meta(meta)
+        _lean_meta(meta, tool)
     collapse_omission(result)
     _prune(result, top=True)
     return result
@@ -1017,7 +1015,7 @@ def keeps_indexed_commit(meta: dict[str, Any]) -> bool:
     or older than :data:`_STAMP_AGE_DAYS`, and no ``stale_warning`` names it already
     (the age-only warning names none).
 
-    A current index says nothing by its hash, so the default reply stays its size.
+    Search also keeps current revisions because a caller may be reviewing another commit.
     """
     commit = meta.get("indexed_commit")
     if commit and commit in (meta.get("stale_warning") or ""):
@@ -1026,12 +1024,14 @@ def keeps_indexed_commit(meta: dict[str, Any]) -> bool:
     return meta.get("index_behind") is True or (isinstance(age, int) and age > _STAMP_AGE_DAYS)
 
 
-def _lean_meta(meta: dict[str, Any]) -> None:
-    stamp = meta.get("indexed_commit") if keeps_indexed_commit(meta) else None
+def _lean_meta(meta: dict[str, Any], tool: str) -> None:
+    search = tool == "search_codebase"
+    if not search:
+        meta.pop("live_head", None)
+        if not keeps_indexed_commit(meta):
+            meta.pop("indexed_commit", None)
     for key in (*_DEBUG_FRESHNESS_KEYS, *_DEBUG_ACCOUNTING_KEYS, *_DEBUG_LAYER_KEYS, "embedder"):
         meta.pop(key, None)
-    if stamp:
-        meta["indexed_commit"] = stamp
     existing = meta.pop("degraded", None)
     reasons = [existing] if isinstance(existing, str) else list(existing or [])
     for key in sorted(k for k in meta if k.endswith("_degraded")):

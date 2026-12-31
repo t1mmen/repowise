@@ -1450,6 +1450,7 @@ class TestExactMatchSignal:
         assert result["results"], "fuzzy neighbour should still be returned"
         assert result["exact_match"] is False
         assert "exactly matches" in result.get("note", "")
+        assert "spell" not in result["note"].lower()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1478,6 +1479,7 @@ class TestExactMatchSignal:
         assert not [r for r in result["results"] if r.get("type") == "symbol"]
         assert result["exact_match"] is False
         assert "No indexed symbol is named" in result["note"]
+        assert "spell" not in result["note"].lower()
         if " " in query:
             assert result["results"], "the prose query should still return its page"
         for hit in result["results"]:
@@ -2740,3 +2742,30 @@ def test_a_symbol_in_a_file_the_query_names_is_matched_by_suffix():
     assert _in_named_file("source/common/router/router.cc", ["router/router.cc"])
     assert not _in_named_file("source/common/router/router.h", ["router/router.cc"])
     assert not _in_named_file("src/myrouter.cc", ["router.cc"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rows,lines,repo,show_revision",
+    [([], [], None, True), ([], [{"line": 8}], None, False), ([{"path": "a.py"}], [], None, False), ([], [], "all", False)],
+)
+async def test_empty_search_keeps_its_limits_and_names_only_one_checkout(
+    monkeypatch, rows, lines, repo, show_revision
+):
+    from repowise.server.mcp_server import _state
+    from repowise.server.mcp_server.tool_search import tool
+
+    async def search(*args):
+        return {"results": rows, "lines": lines, "note": "Limited coverage.", "_meta": {"live_head": "ab12cd34"}}
+
+    monkeypatch.setattr(tool, "_search", search)
+    if repo == "all":
+        monkeypatch.setattr(_state, "_registry", object())
+        monkeypatch.setattr(tool, "Federation", object)
+    result = await tool.search_codebase("person_listing_rows", repo=repo)
+    assert result["note"].startswith("Limited coverage.")
+    if show_revision:
+        assert "ab12cd34" in result["note"]
+        assert "unknown" in result["note"]
+    else:
+        assert result["note"] == "Limited coverage."

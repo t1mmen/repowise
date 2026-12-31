@@ -185,7 +185,7 @@ def tool_middleware(fn: Any) -> Any:
 
     def lean_form(result: Any) -> Any:
         if not full_meta(fn.__name__):
-            return lean_response(result)
+            return lean_response(result, tool=fn.__name__)
         # A full-meta tool keeps its diagnostics; debug mode keeps everything.
         return result if full_meta() else drop_false_status_flags(result)
 

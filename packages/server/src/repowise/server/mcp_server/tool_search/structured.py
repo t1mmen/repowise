@@ -387,11 +387,7 @@ def _missing_note(missing: list[str], has_results: bool, grep_hint: str | None) 
     # An empty window's grep_hint already carries the sweep advice.
     pages = f" Any page here is {NOT_THE_NAMED_SYMBOL}." if has_results else ""
     sweep = "" if (grep_hint and not has_results) else " " + EXHAUSTIVE_SWEEP_HINT
-    return (
-        f"No indexed symbol{scope_phrase()} is named {shown}, so no symbol is returned "
-        f"for it.{pages} Recheck the spelling, or search a shorter part "
-        f"of the name.{sweep}"
-    )
+    return f"No indexed symbol{scope_phrase()} is named {shown}.{pages}{sweep}"
 
 
 def _exact_match_note(
@@ -418,8 +414,7 @@ def _exact_match_note(
         notes.append(
             f"No indexed symbol{scope_phrase()} exactly matches {shown}. The results are "
             "fuzzy neighbours ranked by token overlap — confirm a hit names "
-            "what you meant before relying on it. If you expected an exact "
-            "symbol, recheck spelling/casing. " + EXHAUSTIVE_SWEEP_HINT
+            "what you meant before relying on it. " + EXHAUSTIVE_SWEEP_HINT
         )
     elif fuzzy_omitted and not hidden:
         notes.append(

@@ -312,9 +312,16 @@ async def search_codebase(
         response = await _search(
             query, limit, page_type, kind, repo, mode, symbol_kind, ignored, fed
         )
+    empty = not (response.get("results") or response.get("lines"))
+    if empty and fed is None and not response.get("error"):
+        meta = response.get("_meta") or {}
+        head = meta.get("live_head") or "unknown"
+        index = meta.get("indexed_commit") or "unknown"
+        scope_note = f"Checkout HEAD {head}, index {index}. Other revisions may differ."
+        response["note"] = " ".join(filter(None, (response.get("note"), scope_note)))
     if gap := scope_gap_note(scoped):
         response["scope_note"] = gap
-    elif scoped.scope and not (response.get("results") or response.get("lines")):
+    elif scoped.scope and empty:
         response["scope_note"] = (
             f"Searched {scope_label(scoped.scope)} only: widen the scope or omit it."
         )

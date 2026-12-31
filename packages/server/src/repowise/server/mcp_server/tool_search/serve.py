@@ -400,7 +400,7 @@ def _grep_hint_for(
     if _looks_like_exact_token(query):
         return (
             f"No indexed match for identifier {query!r}. Retry with "
-            'mode="symbol" (or check spelling/casing). ' + EXHAUSTIVE_SWEEP_HINT
+            'mode="symbol". ' + EXHAUSTIVE_SWEEP_HINT
         )
     if idents := [t for t in _embedded_identifiers(query, names) if not _has_code_extension(t)]:
         shown = ", ".join(repr(t) for t in idents[:3])
