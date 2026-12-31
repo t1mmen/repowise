@@ -389,8 +389,10 @@ _TSQL_GO_RE = re.compile(r"^\s*GO(?:\s+\d+)?\s*(?:--.*)?$", re.IGNORECASE)
 # symbol can be recovered from it: keyword, then a possibly
 # schema-qualified, possibly bracket-quoted name.
 _SQL_ROUTINE_HEAD_RE = re.compile(
-    r"^\s*(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?(PROC|PROCEDURE|FUNCTION)\s+"
-    r"((?:(?:\[[^\]]+\]|[^\s.\[\](;]+)\s*\.\s*)*(?:\[[^\]]+\]|[^\s.\[\](;]+))",
+    r"^\s*(?:CREATE|ALTER)\s+(?:OR\s+(?:ALTER|(?P<replace>REPLACE))\s+)?"
+    r"(?P<kind>PROC|PROCEDURE|FUNCTION)\s+"
+    r"(?P<name>(?:(?:\[[^\]]+\]|[^\s.\[\](;]+)\s*\.\s*)*(?:\[[^\]]+\]|[^\s.\[\](;]+))"
+    r"(?P<args>\s*\()?",
     re.IGNORECASE,
 )
 
@@ -504,6 +506,23 @@ def _split_tsql_batches(text: str) -> list[tuple[str, int, int]]:
     return batches
 
 
+def _postgres_create_lines(text: str) -> dict[int, int]:
+    """Only statement starts. The generic tokenizer can split a dollar-quoted body."""
+    from sqlglot.dialects.dialect import Dialect
+    from sqlglot.tokens import TokenType
+
+    try:
+        tokens = Dialect.get_or_raise("postgres").tokenize(text)
+    except Exception:
+        return {}
+    return {
+        t.start: t.line
+        for i, t in enumerate(tokens)
+        if t.token_type == TokenType.CREATE
+        and (i == 0 or tokens[i - 1].token_type == TokenType.SEMICOLON)
+    }
+
+
 def _routine_head_symbol(
     file_info: FileInfo,
     stmt: object,
@@ -511,6 +530,7 @@ def _routine_head_symbol(
     first_line: int,
     end_line: int | None,
     cursor: int,
+    create_lines: dict[int, int],
 ) -> tuple[Symbol, int] | None:
     """Recover a routine symbol from a CREATE/ALTER Command's head.
 
@@ -529,16 +549,32 @@ def _routine_head_symbol(
     rest = stmt.args.get("expression")
     if not isinstance(rest, str):
         return None
-    match = _SQL_ROUTINE_HEAD_RE.match(f"{verb}{rest}")
+    command = f"{stmt.this}{rest}"
+    match = _SQL_ROUTINE_HEAD_RE.match(command)
     if match is None:
         return None
-    parts = [p.strip().strip('[]"`') for p in match.group(2).split(".")]
+    parts = [p.strip().strip('[]"`') for p in match["name"].split(".")]
     parts = [p for p in parts if p]
     if not parts:
         return None
     name = parts[-1]
     qualified = ".".join(parts[-2:])
-    line, cursor = _locate_line(batch_text, name, cursor)
+    if match["replace"]:
+        # A comment may name the function before its definition. Require the
+        # actual CREATE token and a complete name before the argument list.
+        if verb != "CREATE" or not re.fullmatch(r"(?:\w+\.)?\w+", match["name"]):
+            return None
+        if not match["args"]:
+            return None
+        head = match[0]
+        pos = batch_text.find(head, cursor)
+        while pos >= 0 and pos not in create_lines:
+            pos = batch_text.find(head, pos + 1)
+        if pos < 0:
+            return None
+        line, cursor = create_lines[pos], pos + len(head)
+    else:
+        line, cursor = _locate_line(batch_text, name, cursor)
     start_line = first_line + line - 1
     return (
         Symbol(
@@ -546,7 +582,7 @@ def _routine_head_symbol(
             name=name,
             qualified_name=qualified,
             kind="function",
-            signature=f"{match.group(1).upper()} {qualified}"[:_SIGNATURE_MAX],
+            signature=f"{match['kind'].upper()} {qualified}"[:_SIGNATURE_MAX],
             start_line=start_line,
             # None outside T-SQL: no batch bounds the body, so the head's
             # own line is all that is known.
@@ -587,6 +623,12 @@ def _extract_sql_symbols(file_info: FileInfo, text: str) -> tuple[list[Symbol], 
             continue
 
         cursor = 0
+        create_lines = (
+            _postgres_create_lines(batch_text)
+            if "REPLACE" in batch_text.upper()
+            and any(isinstance(s, exp.Command) for s in statements)
+            else {}
+        )
         for stmt in statements:
             if not isinstance(stmt, exp.Create):
                 # A routine CREATE/ALTER sqlglot reduced to a Command
@@ -600,6 +642,7 @@ def _extract_sql_symbols(file_info: FileInfo, text: str) -> tuple[list[Symbol], 
                     first_line,
                     batch_last_line if dialect == "tsql" else None,
                     cursor,
+                    create_lines,
                 )
                 if recovered is not None:
                     symbol, cursor = recovered
@@ -630,7 +673,13 @@ def _extract_sql_symbols(file_info: FileInfo, text: str) -> tuple[list[Symbol], 
             if columns:
                 signature = f"{signature}({', '.join(columns)})"
 
-            line, cursor = _locate_line(batch_text, name, cursor)
+            # A preceding DROP or comment can mention the same routine.
+            identifier = getattr(name_node, "this", None)
+            position = identifier.meta if isinstance(identifier, exp.Identifier) else {}
+            if kind == "function" and "line" in position and "end" in position:
+                line, cursor = position["line"], position["end"] + 1
+            else:
+                line, cursor = _locate_line(batch_text, name, cursor)
             start_line = first_line + line - 1
             # A routine's body runs to the end of its T-SQL batch; other
             # kinds keep end_line = start_line, as before.

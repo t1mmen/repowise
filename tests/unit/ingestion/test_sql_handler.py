@@ -47,6 +47,48 @@ class TestSqlSymbols:
         assert sym.start_line == 1
         assert parsed.exports == ["users"]
 
+    def test_replaced_function_in_a_command_points_to_the_declaration(self) -> None:
+        # The routine options make sqlglot return a Command, not a Create.
+        source = (
+            "-- Recompute open_tasks after a change.\n"
+            "CREATE OR REPLACE FUNCTION public.open_tasks(t text) RETURNS SETOF uuid\n"
+            "LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO 'pg_catalog'\n"
+            "AS $body$ BEGIN RETURN; END; $body$;\n"
+        )
+        parsed = _symbols(source)
+        assert [(s.qualified_name, s.start_line) for s in parsed.symbols] == [
+            ("public.open_tasks", 2)
+        ]
+
+    def test_do_not_promote_text_in_a_dollar_string_to_a_function(self) -> None:
+        source = (
+            "SELECT $$example; CREATE OR REPLACE FUNCTION public.fake(t text) "
+            "RETURNS SETOF uuid LANGUAGE plpgsql SET search_path TO 'pg_catalog' "
+            "AS 'x'; $$;"
+        )
+        assert not _symbols(source).symbols
+
+    def test_quoted_example_does_not_borrow_a_longer_name(self) -> None:
+        source = (
+            "SELECT $$example; CREATE OR REPLACE FUNCTION public.job(t text) "
+            "RETURNS SETOF uuid LANGUAGE plpgsql SET search_path TO 'pg_catalog' "
+            "AS 'x'; $$;\n"
+            "CREATE OR REPLACE FUNCTION public.jobs(t text) RETURNS SETOF uuid "
+            "LANGUAGE plpgsql SET search_path TO 'pg_catalog' AS 'x';"
+        )
+        assert [(s.qualified_name, s.start_line) for s in _symbols(source).symbols] == [
+            ("public.jobs", 2)
+        ]
+
+    def test_routine_follows_a_drop_of_the_same_name(self) -> None:
+        # A default parameter takes the Create path instead of Command.
+        parsed = _symbols(
+            "DROP FUNCTION IF EXISTS public.demo();\n"
+            "CREATE OR REPLACE FUNCTION public.demo(n BIGINT = NULL) "
+            "RETURNS INT AS $$ SELECT 1 $$ LANGUAGE sql;"
+        )
+        assert [(s.qualified_name, s.start_line) for s in parsed.symbols] == [("public.demo", 2)]
+
     def test_schema_qualified_table(self) -> None:
         parsed = _symbols("CREATE TABLE public.orders (id SERIAL, total NUMERIC);")
         sym = parsed.symbols[0]
