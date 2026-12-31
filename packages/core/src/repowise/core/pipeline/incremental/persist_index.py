@@ -8,6 +8,7 @@ once in :data:`INCREMENTAL_STEPS` (inside the session) and
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -330,6 +331,14 @@ async def persist_symbols(ctx: IncrementalPersist) -> None:
     from repowise.core.pipeline.persist import persist_incremental_symbols
 
     with timed(ctx.timings, "persist.symbols"):
+        missing = getattr(ctx.graph_builder, "incomplete_sources", None)
+        if missing and os.getenv("PAM_REPOWISE_SOURCE") == str(ctx.repo_path):
+            # Older search clients read these rows without consulting coverage.
+            # Keep the graph for reconciliation, but withdraw the obsolete names.
+            from repowise.core.persistence.crud import reconcile_symbols_for_files
+
+            await reconcile_symbols_for_files(ctx.session, ctx.repo_id, missing, [])
+
         await persist_incremental_symbols(
             ctx.session, ctx.repo_id, ctx.parsed_files, ctx.changed_paths
         )

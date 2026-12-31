@@ -70,6 +70,8 @@ from .retrieval import _federated_search, _fused_retrieve, _per_repo
 from .serve import (
     _apply_freshness_boost,
     _attach_paths,
+    _check_coverage,
+    _coverage_stamp,
     _drop_internal_ranking_fields,
     _grep_hint_for,
     _load_page_info,
@@ -301,12 +303,14 @@ async def search_codebase(
     from repowise.server.mcp_server.tool_answer.scope import scope_gap_note, scope_miss_note
 
     fed = Federation() if repo == "all" else None
+    before = _coverage_stamp()
     scoped = await _resolve_search_scope(scope, repo, fed)
     if scoped.missing and scoped.scope is None:
         miss = {"results": [], "note": scope_miss_note(scoped), "_meta": _build_meta()}
         if scoped.nearest:
             miss["scope_suggestions"] = scoped.nearest
         attach_ignored_arguments(miss, ignored)
+        _check_coverage(miss, before)
         return fed.annotate(miss) if fed is not None else miss
     with searching_in(scoped.scope):
         response = await _search(
@@ -325,6 +329,7 @@ async def search_codebase(
         response["scope_note"] = (
             f"Searched {scope_label(scoped.scope)} only: widen the scope or omit it."
         )
+    _check_coverage(response, before)
     return response
 
 

@@ -234,3 +234,69 @@ def test_search_only_preserves_evidence_without_generated_advice(monkeypatch):
     _refresh_served_targets_final(current)
     assert current["results"][0]["start_line"] == 12
     assert "complete" not in current
+
+def test_search_names_incomplete_sources_on_hits_and_misses(tmp_path, monkeypatch):
+    import json
+
+    from repowise.server.mcp_server import _state, _tool_selection
+    from repowise.server.mcp_server.tool_search.serve import _check_coverage, _coverage_stamp
+
+    monkeypatch.setattr(_tool_selection, "_selected_surface", (False, frozenset({"search_codebase"})))
+    monkeypatch.setattr(_state, "served_path", lambda: str(tmp_path))
+    state = tmp_path / ".repowise" / "state.json"
+    state.parent.mkdir()
+    state.write_text(json.dumps({"last_sync_commit": "abcd", "graph_update": {"incomplete_sources": ["tax.py"]}}))
+    good = {"path": "user.py", "start_line": 2}
+    for rows in [[{"path": "tax.py", "start_line": 1}, good], []]:
+        result = {"results": rows, "_meta": {"indexed_commit": "abc", "targets": ["tax.py"]}, "exact_match": bool(rows)}
+        _check_coverage(result, _coverage_stamp())
+        assert "tax.py" in result["_meta"]["coverage_warning"]
+        assert "exact_match" not in result
+        assert result["_meta"]["targets"] == (["user.py"] if rows else [])
+        assert result["results"] == ([good] if rows else [])
+    state.write_text('{"last_sync_commit": "abcd", "graph_update": {}}')
+    result = {"results": [good], "_meta": {"indexed_commit": "abc"}}
+    _check_coverage(result, _coverage_stamp())
+    assert result == {"results": [good], "_meta": {"indexed_commit": "abc"}}
+
+
+@pytest.mark.parametrize("fault", ["moved", "damaged", "bad_head", "writing", "unknown_revision", "other_commit"])
+async def test_search_rejects_coverage_that_cannot_describe_its_rows(tmp_path, monkeypatch, fault):
+    import json
+
+    from repowise.server.mcp_server import _state, _tool_selection
+    from repowise.server.mcp_server.tool_search import tool
+
+    monkeypatch.setattr(_tool_selection, "_selected_surface", (False, frozenset({"search_codebase"})))
+    monkeypatch.setattr(_state, "served_path", lambda: str(tmp_path))
+    state = tmp_path / ".repowise" / "state.json"
+    state.parent.mkdir()
+    data = {"last_sync_commit": 12 if fault == "bad_head" else "abcd", "graph_update": {}}
+    if fault == "writing":
+        data["index_ahead"] = {"settled": False}
+    state.write_text(json.dumps(data))
+
+    async def during(*args):
+        if fault == "moved":
+            new = tmp_path / "complete"
+            new.write_bytes(state.read_bytes())
+            new.replace(state)
+        if fault == "damaged":
+            state.write_text("{")
+        return {
+            "results": [{"path": "old.py", "start_line": 7}],
+            "_meta": {
+                "indexed_commit": {"other_commit": "def", "unknown_revision": None}.get(fault, "abc"),
+                "targets": ["old.py"],
+            },
+            "exact_match": True,
+            "lines": [{"path": "old.py", "line": 8, "text": "def current():"}],
+        }
+
+    monkeypatch.setattr(tool, "_search", during)
+    response = await tool.search_codebase("beforeTax")
+    tool._pkg._refresh_served_targets_final(response)
+    assert response["results"] == [] and "exact_match" not in response
+    assert response["_meta"]["targets"] == []
+    assert "coverage_warning" in response["_meta"]
+    assert response["lines"][0]["line"] == 8

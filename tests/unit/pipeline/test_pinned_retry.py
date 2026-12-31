@@ -74,9 +74,11 @@ def test_pinned_retry_reuses_graph_and_history(tmp_path, monkeypatch):
         pass
 
     graphs = []
+    rewritten = []
 
     async def history(path, diffs, cfg, patterns, builder, sources, **kwargs):
         graphs.append((set(builder.graph().nodes), sources))
+        rewritten.append(graph.persisted_paths(diffs, builder))
         raise Stop
 
     monkeypatch.setattr(graph, "_load_update_seed", no_seed)
@@ -96,7 +98,11 @@ def test_pinned_retry_reuses_graph_and_history(tmp_path, monkeypatch):
 
     attempt()
     assert (folder / "graph.pkl").is_file()
+    (index / "state.json").write_text(
+        '{"graph_update":{"incomplete_sources":["example.py","gone.py"]}}'
+    )
     attempt()
+    assert rewritten == [[], ["example.py"]]
     assert graphs[0] == graphs[1] and graphs[0][0] and len(calls) == 1
     (folder / "graph.pkl").write_bytes(b"truncated")
     attempt()
@@ -141,3 +147,66 @@ def test_partial_parse_restarts_at_unfinished_batch(tmp_path):
     files[0] = (0, files[0][1], "changed")
     cache.parse(files, parse, None)
     assert calls[-1] == 256
+
+@pytest.mark.parametrize("failure", ["timeout", "read"])
+@pytest.mark.parametrize("persistent", [True, False])
+def test_pinned_retry_keeps_other_files_and_records_gaps(tmp_path, monkeypatch, failure, persistent):
+    from repowise.core.pipeline.phases import ingestion
+
+    (tmp_path / "tax.py").write_text("def tax(): return 1\n")
+    (tmp_path / "user.py").write_text("def user(): return 2\n")
+    monkeypatch.setenv("PAM_REPOWISE_SOURCE", str(tmp_path))
+    calls = []
+    read = ingestion._read_sources
+    parse = ingestion.parse_guarded
+
+    def interrupted_read(files, progress):
+        calls.append([fi.path for fi in files])
+        return [
+            (fi, data) for fi, data in read(files, progress)
+            if fi.path != "tax.py" or (not persistent and len(calls) > 1)
+        ]
+
+    def interrupted_parse(jobs, **kwargs):
+        calls.append([fi.path for _, (fi, _), _ in jobs])
+        return [
+            TimeoutError("deadline") if fi.path == "tax.py" and (persistent or len(calls) == 1)
+            else result
+            for (_, (fi, _), _), result in zip(jobs, parse(jobs, **kwargs), strict=True)
+        ]
+
+    if failure == "timeout":
+        monkeypatch.setattr(ingestion, "parse_guarded", interrupted_parse)
+    else:
+        monkeypatch.setattr(ingestion, "_read_sources", interrupted_read)
+
+    files, _, builder, _, _ = graph.build_repo_graph(tmp_path, [])
+    assert calls[1:] == [["tax.py"]]
+    assert {pf.file_info.path for pf in files} == ({"user.py"} if persistent else {"user.py", "tax.py"})
+    assert builder.incomplete_sources == (["tax.py"] if persistent else [])
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_withdraw_missing_symbols_only_for_managed_updates(tmp_path, monkeypatch, pinned):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from repowise.core.persistence import crud
+    from repowise.core.pipeline import persist
+    from repowise.core.pipeline.incremental.persist_index import persist_symbols
+
+    monkeypatch.setenv("PAM_REPOWISE_SOURCE", str(tmp_path if pinned else tmp_path / "other"))
+    reconcile = AsyncMock()
+    refresh = AsyncMock()
+    monkeypatch.setattr(crud, "reconcile_symbols_for_files", reconcile)
+    monkeypatch.setattr(persist, "persist_incremental_symbols", refresh)
+    ctx = SimpleNamespace(
+        session=object(), repo_id="shop", timings=None, parsed_files=[], repo_path=tmp_path,
+        graph_builder=SimpleNamespace(incomplete_sources=["tax.py"]), changed_paths={"tax.py"},
+    )
+    await persist_symbols(ctx)
+    refresh.assert_awaited_once_with(ctx.session, "shop", [], {"tax.py"})
+    if pinned:
+        reconcile.assert_awaited_once_with(ctx.session, "shop", ["tax.py"], [])
+    else:
+        reconcile.assert_not_awaited()

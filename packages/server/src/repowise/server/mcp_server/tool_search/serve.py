@@ -333,6 +333,70 @@ def _refresh_served_targets(response: dict, _collector: OmissionCollector | None
         response["_meta"]["targets"] = _result_paths(response.get("results") or [])
 
 
+def _coverage_stamp() -> tuple[Path, int, int] | None:
+    """Watch the served store across a lookup, including repairs at the same HEAD."""
+    from repowise.server.mcp_server import _state, _tool_selection
+
+    selection = _tool_selection._selected_surface
+    if selection is None or selection[1] != {"search_codebase"}:
+        return None
+    root = _state.served_path()
+    if not root:
+        return None
+    path = Path(root)
+    try:
+        stat = (path / ".repowise/state.json").stat()
+        return path, stat.st_ino, stat.st_mtime_ns
+    except OSError:
+        return path, 0, 0
+
+
+def _check_coverage(response: dict, before: tuple[Path, int, int] | None) -> None:
+    """Keep live lines when a result cannot be tied to one published index."""
+    if before is None or response.get("error"):
+        return
+    from repowise.core.workspace.state import (
+        incomplete_sources,
+        index_write_pending,
+        read_repo_state,
+    )
+
+    state = read_repo_state(before[0])
+    meta = response.setdefault("_meta", {})
+    revision = meta.get("indexed_commit")
+    head = state.get("last_sync_commit")
+    rows = response.get("results") or []
+    if (
+        not before[1]
+        or before != _coverage_stamp()
+        or index_write_pending(state)
+        or not isinstance(revision, str)
+        or not revision
+        or not isinstance(head, str)
+        or not head.startswith(revision)
+    ):
+        response["results"] = []
+        warning = "Index changed or coverage unknown. Check live source."
+    elif missing := incomplete_sources(state):
+        hidden = {path for hit in rows if (path := hit_file_path(hit)) in missing}
+        response["results"] = [hit for hit in rows if hit_file_path(hit) not in missing]
+        names = sorted(hidden) + sorted(missing - hidden)
+        unit = "file" if len(missing) == 1 else "files"
+        warning = f"Incomplete index ({len(missing)} {unit})."
+        if hidden or not rows:
+            warning += f" Check {', '.join(names[:5])}."
+            if len(names) > 5:
+                warning += " All paths in .repowise/state.json graph_update.incomplete_sources."
+    else:
+        return
+
+    response.pop("exact_match", None)
+    response.pop("note", None)
+    meta["coverage_warning"] = warning
+    if "targets" in meta:
+        meta["targets"] = _result_paths(response["results"])
+
+
 def _refresh_served_targets_final(response: dict) -> None:
     """Same claim, re-derived after the final size guard may have cut again."""
     _refresh_served_targets(response, None)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import os
 from collections.abc import Callable, Collection
 from contextlib import ExitStack
 from pathlib import Path
@@ -24,14 +25,15 @@ def _with_macro_reparsed(
 
 
 def persisted_paths(file_diffs: list, graph_builder: Any) -> list[str]:
-    """The diffed paths, plus each multi-arm file the update re-parsed for new macro facts.
+    """Include recovered files and macro changes even when Git shows no new diff.
 
     Such a file's ``#define`` arm can move with an edit to another header or to
     the compilation database, so its stored symbols are rewritten with the diff's.
     """
     paths = [fd.path for fd in file_diffs]
-    moved = getattr(graph_builder, "macro_reparsed_paths", frozenset()) - set(paths)
-    return paths + sorted(moved)
+    moved = getattr(graph_builder, "macro_reparsed_paths", frozenset())
+    recovered = getattr(graph_builder, "recovered_sources", frozenset())
+    return paths + sorted((moved | recovered) - set(paths))
 
 
 def build_filtered_changed_paths(file_diffs: list, exclude_patterns: list[str]) -> list[str]:
@@ -90,11 +92,12 @@ def _parse_misses(
     log: LogFn = _noop_log,
     macro_facts: Any = None,
     checkpoint: Any = None,
+    retry_failed: bool = False,
 ) -> dict[int, Any]:
     """Parse the parse-cache misses and merge them over the cached hits by index.
 
     Misses go through init's deadline pool, so one file that never finishes
-    parsing costs this update one deadline instead of hanging it. An update
+    parsing costs one deadline per attempt instead of hanging the update. An update
     whose files are all cached starts no pool.
     """
     from repowise.core.pipeline.phases.ingestion import (
@@ -111,6 +114,12 @@ def _parse_misses(
             if checkpoint and to_parse
             else parse_guarded(to_parse, macro_facts=macro_facts)
         )
+        if retry_failed:
+            failed = [i for i, result in enumerate(results) if isinstance(result, tuple | Exception)]
+            if failed:
+                retry = parse_guarded([to_parse[i] for i in failed], macro_facts=macro_facts)
+                for i, result in zip(failed, retry, strict=True):
+                    results[i] = result
     for (idx, _item, content_hash), parsed in zip(to_parse, results, strict=True):
         if isinstance(parsed, tuple | BaseException):
             continue
@@ -697,8 +706,6 @@ def _traverse_repo(
 
     Also returns every walked path, indexed or not, relative to the repo.
     """
-    import os
-
     from repowise.core.ingestion import FileTraverser
 
     traverser = FileTraverser(
@@ -741,8 +748,14 @@ def _read_and_parse_misses(
         write_skipped_files_report,
     )
 
+    pinned = not read_only and os.getenv("PAM_REPOWISE_SOURCE") == str(repo_path)
     with timed(timings, "rebuild.read"):
         file_bytes = _read_sources(file_infos, None)
+        if pinned and len(file_bytes) < len(file_infos):
+            by_path = {fi.path: data for fi, data in file_bytes}
+            missed = [fi for fi in file_infos if fi.path not in by_path]
+            by_path.update((fi.path, data) for fi, data in _read_sources(missed, None))
+            file_bytes = [(fi, by_path[fi.path]) for fi in file_infos if fi.path in by_path]
         # The same facts init computes: a change re-keys exactly the files that read them.
         macro_facts = macro_facts_of(Path(repo_path), file_bytes)
         parse_cache, cached_hits, to_parse, skipped = _split_cached(
@@ -760,6 +773,7 @@ def _read_and_parse_misses(
     merged = _parse_misses(
         cached_hits, to_parse, parse_cache, timings, log, macro_facts=macro_facts,
         checkpoint=None if read_only else progress(Path(repo_path)),
+        retry_failed=pinned,
     )
     # A multi-arm file that missed the cache (new bytes or new facts) re-picked its arm.
     facts_files = macro_facts.files if macro_facts is not None else frozenset()
@@ -1069,7 +1083,11 @@ pass reads the sources.
     else:
         pending_caches.callback(save_caches)
 
+    # Persistence can keep old rows for a file that could not be read or parsed.
+    graph_builder.incomplete_sources = []
     if skipped:
+        parsed = {pf.file_info.path for pf in parsed_files}
+        graph_builder.incomplete_sources = [fi.path for fi in file_infos if fi.path not in parsed]
         log(f"[yellow]Skipped {skipped} file(s) that failed to parse.[/yellow]")
 
     _add_synthetic_edges(repo_path, graph_builder, file_infos, source_map, log, timings)
@@ -1439,6 +1457,13 @@ async def rebuild_graph_and_git(
         ):
             log("Saved completed graph for pinned source.")
     parsed_files, source_map, graph_builder, repo_structure, file_count = built
+    # Repair symbol rows even if Git hasn't touched the recovered file since the gap.
+    from repowise.core.workspace.state import incomplete_sources, read_repo_state
+
+    prior = incomplete_sources(read_repo_state(Path(repo_path)))
+    graph_builder.recovered_sources = (
+        {pf.file_info.path for pf in parsed_files if pf.file_info.path in prior} if prior else set()
+    )
     if previous_seed_edges is not None:
         graph_builder.previous_seed_edges = previous_seed_edges
         if not getattr(getattr(graph_builder, "patch_plan", None), "eligible", False):
@@ -1499,6 +1524,8 @@ async def rebuild_graph_and_git(
         "edited_files": sum(not _excluded(fd.path) for fd in file_diffs),
         "indexed_files": len(parsed_files),
     }
+    if missing := getattr(graph_builder, "incomplete_sources", None):
+        graph_builder.incremental_graph_decision["incomplete_sources"] = missing
     if reused:
         graph_builder.incremental_graph_decision["metrics"] = "reused"
 

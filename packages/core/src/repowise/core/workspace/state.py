@@ -34,6 +34,13 @@ def read_repo_state(repo_path: Path) -> dict[str, Any]:
         return {}
 
 
+def incomplete_sources(state: dict[str, Any]) -> set[str]:
+    """Files whose previous rows may still appear under a newer commit."""
+    record = state.get("graph_update")
+    paths = record.get("incomplete_sources") if isinstance(record, dict) else None
+    return {p for p in paths if isinstance(p, str)} if isinstance(paths, list) else set()
+
+
 INDEX_AHEAD = "index_ahead"
 
 
