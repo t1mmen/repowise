@@ -222,6 +222,7 @@ def test_search_only_preserves_evidence_without_generated_advice(monkeypatch):
         "lines": [line],
         "complete": False,
         "hint": "call get_answer",
+        "exact_match": True,
     }
     _refresh_served_targets_final(result)
     assert result == {
@@ -230,10 +231,22 @@ def test_search_only_preserves_evidence_without_generated_advice(monkeypatch):
         "lines": [line],
         "complete": False,
     }
-    current = {"results": [{"path": "a.py", "start_line": 12}], "complete": True}
+    current = {"results": [{"path": "a.py", "start_line": 12}], "complete": True, "exact_match": True}
     _refresh_served_targets_final(current)
     assert current["results"][0]["start_line"] == 12
     assert "complete" not in current
+    assert current["exact_match"] is True
+
+    # Retain the index miss even when the working tree has a definition.
+    miss = {
+        "_meta": {"stale_warning": "changed"},
+        "results": [{"path": "a.py"}],
+        "lines": [dict(line, kind="definition")],
+        "exact_match": False,
+    }
+    _refresh_served_targets_final(miss)
+    assert miss["exact_match"] is False
+
 
 def test_search_names_incomplete_sources_on_hits_and_misses(tmp_path, monkeypatch):
     import json

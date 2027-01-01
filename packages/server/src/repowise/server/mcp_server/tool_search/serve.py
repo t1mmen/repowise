@@ -417,6 +417,8 @@ def _refresh_served_targets_final(response: dict) -> None:
         for key in ("snippet", "summary", "title", "heading_trail", "confidence"):
             hit.pop(key, None)
         if meta.get("stale_warning") or response.get("repos_stale") or hit.get("stale"):
+            if response.get("exact_match") is True:
+                response.pop("exact_match")
             for key in ("start_line", "end_line", "matched_lines", "signature", "body"):
                 hit.pop(key, None)
 
