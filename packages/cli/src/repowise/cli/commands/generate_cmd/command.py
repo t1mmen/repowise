@@ -45,6 +45,7 @@ from repowise.core.decision_lanes import set_pending_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.page_selection import PageSelectionIntent
 from repowise.core.pipeline.incremental.prune import PRUNE_HOLD_MESSAGE, PRUNE_REFUSED_AT
+from repowise.core.repo_config import config_dependency_fingerprints
 from repowise.core.settings.model import flag
 
 from ..decision_lanes import print_lane_estimate
@@ -419,7 +420,14 @@ def run_generate(
         if outcome is None:
             return None  # nothing generated, dry run, or declined — messaging already printed
 
-        _write_state(repo_path, state, provider, outcome, embedder=embedder_name)
+        _write_state(
+            repo_path,
+            state,
+            provider,
+            outcome,
+            embedder=embedder_name,
+            default_pin=provider_name is None and model is None,
+        )
         # Telemetry never ends a run whose pages are already saved.
         with contextlib.suppress(Exception):
             _record_written(outcome)
@@ -767,6 +775,7 @@ def _write_state(
     outcome: Any,
     *,
     embedder: str | None = None,
+    default_pin: bool = False,
 ) -> None:
     """Persist the post-run state: page count, provider, docs mode and scope.
 
@@ -789,13 +798,31 @@ def _write_state(
     # Saved whenever this provider wrote a page, not only once every page is
     # written: a partial run otherwise leaves its prose on disk and the MCP
     # server, which reads config.yaml, answering without a model.
-    if not load_config(repo_path).get("provider") and (flipped or _model_wrote_a_page(outcome)):
-        save_config_partial(
-            repo_path,
-            provider=provider.provider_name,
-            model=provider.model_name,
+    cfg = load_config(repo_path)
+    if not cfg.get("provider") and (flipped or _model_wrote_a_page(outcome)):
+        before = config_fingerprint(repo_path)
+        pin = {"provider": provider.provider_name, "model": provider.model_name}
+        save_config_partial(repo_path, **pin)
+        # Recording the defaults just used isn't a request to rewrite every file.
+        # Carry only an up-to-date generation stamp, and only across this pin.
+        stamps = state.get("config_dependency_fingerprints")
+        writer = (provider.provider_name, provider.model_name)
+        same_writer = (
+            default_pin
+            and not cfg.get("model")
+            and all(writer)
+            and getattr(outcome, "page_models", None) == {writer}
         )
-        state["config_fingerprint"] = config_fingerprint(repo_path)
+        # Legacy state has only the broad hash to signal a changed writer.
+        if "config_fingerprint" not in state or (
+            state["config_fingerprint"] == before and (isinstance(stamps, dict) or same_writer)
+        ):
+            state["config_fingerprint"] = config_fingerprint(repo_path)
+        if same_writer and isinstance(stamps, dict):
+            old = config_dependency_fingerprints(repo_path, config=cfg)
+            if stamps.get("generation") == old["generation"]:
+                pinned = config_dependency_fingerprints(repo_path, config={**cfg, **pin})
+                stamps["generation"] = pinned["generation"]
     provider_block = {
         "name": provider.provider_name,
         "model": provider.model_name,

@@ -15,7 +15,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from repowise.cli.commands.generate_cmd.engine import _page_stats
+from repowise.cli.commands.generate_cmd.engine import _page_models, _page_stats
 from repowise.core.persistence.crud import upsert_page, upsert_repository
 from repowise.core.persistence.database import init_db
 from repowise.core.persistence.models import Page
@@ -123,3 +123,25 @@ async def test_a_stale_model_free_page_is_not_pointed_at_generate_stale(session_
     _, _, stale_ids = await _page_stats(session_factory, repo_id)
 
     assert stale_ids == {"module_page:pkg"}
+
+
+async def test_first_pin_checks_retained_prose_even_if_stale(session_factory, tmp_path):
+    repo_id = await _seed(
+        session_factory,
+        tmp_path,
+        ("module_page:before", "module_page", "openai", None),
+        ("module_page:after", "module_page", "openai", None),
+        ("file_page:src.py", "file_page", "template", None),
+    )
+    async with session_factory() as session:
+        before = update(Page).where(Page.id == "module_page:before")
+        await session.execute(before.values(freshness_status="stale", model_name="old"))
+        await session.commit()
+        assert await _page_models(session_factory, repo_id) == {
+            ("openai", "mock"),
+            ("openai", "old"),
+        }
+        await session.execute(before.values(freshness_status="tombstone"))
+        await session.commit()
+    assert await _page_models(session_factory, repo_id) == {("openai", "mock")}
+    assert await _page_models(session_factory, "another") == set()

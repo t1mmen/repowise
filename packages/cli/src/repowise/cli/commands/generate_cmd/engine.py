@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from repowise.cli.helpers import console, load_state
+from repowise.cli.helpers import console, load_config, load_state
 from repowise.core.generation.cascade import CascadeMode
 from repowise.core.generation.models import (
     MODEL_FREE_PAGE_TYPES,
@@ -93,6 +93,8 @@ class GenerateOutcome:
     stale_page_ids: set[str] = field(default_factory=set)
     #: The skipped decision lanes this run filled, when any were pending.
     decision_lanes: Any | None = None
+    #: Live writers at first pin. An empty set cannot establish a common model.
+    page_models: set[tuple[str, str]] = field(default_factory=set)
 
 
 async def run_scoped_generation(
@@ -307,9 +309,32 @@ async def run_scoped_generation(
             tokens=cost_tracker.session_tokens,
             stale_page_ids=stale_ids,
             decision_lanes=lanes,
+            page_models=(
+                set() if load_config(repo_path).get("provider") else await _page_models(sf, repo_id)
+            ),
         )
     finally:
         await engine.dispose()
+
+
+async def _page_models(sf: Any, repo_id: str) -> set[tuple[str, str]]:
+    """An earlier unpinned run may have used a different default."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence import get_session
+    from repowise.core.persistence.models import Page
+
+    async with get_session(sf) as session:
+        rows = await session.execute(
+            select(Page.provider_name, Page.model_name)
+            .where(
+                Page.repository_id == repo_id,
+                Page.freshness_status != "tombstone",
+                Page.provider_name != "template",
+            )
+            .distinct()
+        )
+        return {(name, model) for name, model in rows}
 
 
 async def _page_stats(sf: Any, repo_id: str) -> tuple[int, int, set[str]]:
